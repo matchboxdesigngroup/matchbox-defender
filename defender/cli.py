@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from defender import __version__, config
+from defender import __version__, apply, config
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -79,6 +79,7 @@ def not_implemented(name):
 
 COMMANDS = {name: not_implemented(name) for name, _ in SUBCOMMANDS}
 COMMANDS["config"] = config.cmd_config
+COMMANDS["apply"] = apply.cmd_apply
 
 
 def main(argv=None):
