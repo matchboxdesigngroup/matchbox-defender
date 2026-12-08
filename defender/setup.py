@@ -91,6 +91,14 @@ def main_config_path(dump_text):
     return m.group(1) if m else os.path.join(nginx_prefix(), "nginx.conf")
 
 
+def conf_prefix(dump_text):
+    """Directory nginx resolves relative `include` paths against: the main
+    config file's directory (nginx's conf_prefix), NOT the `--prefix` from
+    `nginx -V`. On Ubuntu those differ (/etc/nginx vs /usr/share/nginx), and
+    mixing them up made `include conf.d/*.conf;` look like it covered nothing."""
+    return os.path.dirname(main_config_path(dump_text))
+
+
 def include_patterns(text, prefix):
     for m in INCLUDE_RE.finditer(re.sub(r"#[^\n]*", "", text or "")):
         pattern = m.group(1).strip().strip("\"'")
@@ -149,7 +157,7 @@ def cmd_setup(args, out):
         raise ToolError("cannot read the running configuration (nginx -T exited %d); refusing "
                         "to edit nginx.conf blind" % code, EXIT_NO_NGINX,
                         {"nginx_T": (dump + err).strip()[-2000:]})
-    prefix = nginx_prefix()
+    prefix = conf_prefix(dump)
     state = apply.load_state()
     blocks = state["blocks"]
     external = apply.external_hash_settings(dump, map_conf)

@@ -127,5 +127,37 @@ out=$("$TOOL" check 2>&1); check "missing paths file exits 2" "$?" "2"
 echo "$out" | grep -q "FAIL.*matchbox-defender-paths.conf (paths file) is missing" && ok "missing paths file reported" || bad "missing paths file reported" "$out"
 mv "$D/paths.away" "$D/matchbox-defender-paths.conf"
 
+printf '\n-- relative includes (prefix differs from the conf dir, as on Ubuntu) --\n'
+# Ubuntu: --prefix=/usr/share/nginx but nginx.conf lives in /etc/nginx, and
+# relative includes resolve against the conf dir. Reproduces the staging
+# failure: setup added a second conf.d include, so conf.d was parsed twice
+# and map_hash_bucket_size came out duplicate.
+R="$D/rel"; mkdir -p "$R/prefix" "$R/etc/conf.d" "$R/etc/snippets" "$R/etc/sites-enabled" "$R/state"
+cat > "$R/etc/nginx.conf" <<CONF
+pid $R/nginx.pid;
+error_log $R/error.log;
+events { worker_connections 16; }
+http {
+    access_log off;
+    client_body_temp_path $R/t; proxy_temp_path $R/t; fastcgi_temp_path $R/t; uwsgi_temp_path $R/t; scgi_temp_path $R/t;
+    include conf.d/*.conf;
+    include sites-enabled/*;
+}
+CONF
+printf 'server { listen 127.0.0.1:18199; server_name rel.test; return 200; }\n' > "$R/etc/sites-enabled/rel"
+printf '# an unrelated conf.d file\n' > "$R/etc/conf.d/other.conf"
+(
+    export MATCHBOX_DEFENDER_MAP_CONF="$R/etc/conf.d/matchbox-defender.conf"
+    export MATCHBOX_DEFENDER_ENTRIES="$R/etc/matchbox-defender-paths.conf"
+    export MATCHBOX_DEFENDER_SNIPPET="$R/etc/snippets/matchbox-defender.conf"
+    export MATCHBOX_DEFENDER_STATE_DIR="$R/state"
+    export MATCHBOX_DEFENDER_NGINX_ARGS="-p $R/prefix -c $R/etc/nginx.conf"
+    "$TOOL" --quiet setup --enforce
+) ; check "setup with relative includes exits 0" "$?" "0"
+check "no second conf.d include added" "$(grep -c 'conf.d' "$R/etc/nginx.conf")" "1"
+grep -q "include $R/etc/snippets/matchbox-defender.conf;" "$R/etc/sites-enabled/rel" \
+    && ok "relative-include site enforced" || bad "relative-include site enforced"
+nginx -p "$R/prefix" -c "$R/etc/nginx.conf" -t >/dev/null 2>&1 && ok "nginx -t passes" || bad "nginx -t passes"
+
 printf '\nsetup: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
