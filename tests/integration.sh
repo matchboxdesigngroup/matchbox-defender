@@ -66,6 +66,7 @@ export MATCHBOX_DEFENDER_SNIPPET="$D/snippets/matchbox-defender.conf"
 export MATCHBOX_DEFENDER_STATE_DIR="$D/state"
 export MATCHBOX_DEFENDER_NGINX_ARGS="-c $D/nginx.conf -p $D -e $D/error.log"
 export MATCHBOX_DEFENDER_SKIP_ROOT_CHECK=1
+export MATCHBOX_DEFENDER_EVENT_LOG="$D/events.log"
 H="$ROOT/tests/it_helper.py"
 # Reloads are asynchronous: give old workers a moment to hand over.
 helper() { python3 "$H" "$@"; local rc=$?; sleep 0.5; return $rc; }
@@ -105,6 +106,7 @@ h0=$(hits)
 "$T" --quiet block site.test /manual/gone --reason "test"; check "cli block exits 0" "$?" "0"; sleep 0.5
 check "cli-blocked path gets configured status" "$(code /manual/gone)" "410"
 check "cli-blocked request never hit upstream" "$(hits)" "$h0"
+grep -q '"event":"block","hits":null,"host":"site.test","observe":false,"path":"/manual/gone"' "$D/events.log" && ok "audit log records the block" || bad "audit log records the block"
 "$T" --json list | grep -q '"source": "manual"' && ok "list shows manual source" || bad "list shows manual source"
 "$T" test site.test/manual/gone | grep -q BLOCKED && ok "test reports the block" || bad "test reports the block"
 "$T" --quiet unblock site.test /manual/gone --pin; check "cli unblock exits 0" "$?" "0"; sleep 0.5
@@ -162,6 +164,7 @@ sed -i "s|    include $D/conf.d/\*.conf;|    include $D/conf.d/*.conf;\n    type
 "${NGINX[@]}" -t >/dev/null 2>&1 || true
 IT_FLAGS=--force helper block site.test "/$(printf 'z%.0s' $(seq 300))" 2>/dev/null
 check "broken candidate exits 2" "$?" "2"
+grep -q '"event":"apply_failed"' "$D/events.log" && ok "audit log records apply_failed" || bad "audit log records apply_failed"
 grep -q keep-me "$D/matchbox-defender-paths.conf" && ok "previous entries restored" || bad "previous entries restored"
 grep -q zzzz "$D/matchbox-defender-paths.conf" && bad "candidate removed" || ok "candidate removed"
 check "previous block still served" "$(code /keep-me)" "410"

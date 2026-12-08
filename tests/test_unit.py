@@ -19,7 +19,7 @@ import gzip  # noqa: E402
 import shutil  # noqa: E402
 import time  # noqa: E402
 
-from defender import accesslog, apply, errorlog, nginxgen, setup, cli, common, config, nginxconf, sites  # noqa: E402
+from defender import accesslog, apply, errorlog, events, nginxgen, setup, cli, common, config, nginxconf, sites  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
@@ -490,7 +490,8 @@ class TestManual(unittest.TestCase):
         self.env = {"MATCHBOX_DEFENDER_STATE_DIR": self.d,
                     "MATCHBOX_DEFENDER_CONFIG": os.path.join(self.d, "none.conf"),
                     "MATCHBOX_DEFENDER_ENTRIES": os.path.join(self.d, "paths.conf"),
-                    "MATCHBOX_DEFENDER_NGINX_BIN": "/nonexistent/nginx"}
+                    "MATCHBOX_DEFENDER_NGINX_BIN": "/nonexistent/nginx",
+                    "MATCHBOX_DEFENDER_EVENT_LOG": os.path.join(self.d, "events.log")}
         os.environ.update(self.env)
 
     def tearDown(self):
@@ -572,6 +573,46 @@ class TestManual(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("last heartbeat", out)
         self.assertIn("1 only in state", out)
+
+
+class TestEvents(unittest.TestCase):
+    def test_record_shape(self):
+        rec = events.make_record("block", host="a.com", path="/x", hits=9, clients=7, window=60,
+                                 duration=21600, ts="2026-12-08T00:00:00Z")
+        self.assertEqual(set(rec), set(events.FIELDS))
+        line = events.encode(rec)
+        self.assertTrue(line.startswith(b'{"clients":7,'))
+        self.assertTrue(line.endswith(b"\n"))
+        self.assertEqual(json.loads(line), rec)
+        with self.assertRaises(ValueError):
+            events.make_record("bogus")
+
+    def test_long_path_kept_under_pipe_buf(self):
+        line = events.encode(events.make_record("block", host="a.com", path="/" + "x" * 9000))
+        self.assertLessEqual(len(line), events.PIPE_BUF)
+        self.assertTrue(json.loads(line)["path_truncated"])
+
+    def test_concurrent_writers_produce_whole_lines(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "events.log")
+        script = ("import sys; sys.path.insert(0, %r)\n"
+                  "from defender import events\n"
+                  "for i in range(500):\n"
+                  "    events.write(events.make_record('block', host='w%%s' %% sys.argv[1], "
+                  "path='/' + 'p' * (i %% 3000)), %r)\n") % (ROOT, path)
+        procs = [subprocess.Popen([sys.executable, "-c", script, str(n)]) for n in range(4)]
+        for p in procs:
+            self.assertEqual(p.wait(), 0)
+        with open(path, "rb") as fh:
+            lines = fh.read().split(b"\n")
+        self.assertEqual(lines[-1], b"")
+        self.assertEqual(len(lines) - 1, 2000)
+        for line in lines[:-1]:
+            json.loads(line)
+        shutil.rmtree(d)
+
+    def test_unwritable_log_never_raises(self):
+        self.assertFalse(events.write(events.make_record("block"), "/proc/nope/events.log"))
 
 
 if __name__ == "__main__":

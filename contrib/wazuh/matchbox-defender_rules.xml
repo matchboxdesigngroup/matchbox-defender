@@ -1,0 +1,40 @@
+<!-- matchbox-defender rules. IDs 100700-100709. -->
+<group name="matchbox-defender,">
+
+  <rule id="100700" level="0">
+    <field name="defender_version">\.+</field>
+    <description>matchbox-defender: $(event) event.</description>
+  </rule>
+
+  <rule id="100701" level="5">
+    <if_sid>100700</if_sid>
+    <field name="event">^block$</field>
+    <description>matchbox-defender blocked $(host)$(path) ($(hits) hits from $(clients) clients, source $(source)).</description>
+    <group>web,attack,</group>
+  </rule>
+
+  <rule id="100702" level="3">
+    <if_sid>100700</if_sid>
+    <field name="event">^unblock$|^expire$</field>
+    <description>matchbox-defender: $(event) $(host)$(path) ($(source)).</description>
+  </rule>
+
+  <rule id="100703" level="12">
+    <if_sid>100700</if_sid>
+    <field name="event">^circuit_breaker$</field>
+    <description>matchbox-defender circuit breaker tripped: blocking stopped ($(reason)).</description>
+  </rule>
+
+  <rule id="100704" level="12">
+    <if_sid>100700</if_sid>
+    <field name="event">^apply_failed$</field>
+    <description>matchbox-defender could not apply nginx config: $(reason).</description>
+  </rule>
+
+  <rule id="100705" level="3">
+    <if_sid>100700</if_sid>
+    <field name="event">^suppressed$</field>
+    <description>matchbox-defender near miss on $(host)$(path): $(reason).</description>
+  </rule>
+
+</group>

@@ -1,0 +1,9 @@
+<!--
+  matchbox-defender audit events: one JSON object per line in
+  /var/log/matchbox-defender/events.log, e.g.
+  {"clients":12,"defender_version":"0.1.0","duration":21600,"event":"block","hits":14,"host":"blueprintcoffee.com","observe":false,"path":"/product/vanilla-syrup/","reason":"","source":"auto","ts":"2026-12-08T05:12:40Z","window":60}
+-->
+<decoder name="matchbox-defender">
+  <prematch>^{"clients":</prematch>
+  <plugin_decoder>JSON_Decoder</plugin_decoder>
+</decoder>
