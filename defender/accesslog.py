@@ -52,7 +52,10 @@ def compile_format(fmt):
     otherwise it matches a non-space token. Unknown variables are matched
     lazily and not captured.
     """
-    if fmt == "combined":
+    # `combined` also accepts fields appended after it, such as the
+    # `"$http_x_forwarded_for"` that SpinupWP and many distros add.
+    extended = fmt == "combined"
+    if extended:
         fmt = COMBINED
     parts, pos, seen = [], 0, set()
     matches = list(VAR_RE.finditer(fmt))
@@ -74,7 +77,7 @@ def compile_format(fmt):
         pos = m.end()
     parts.append(re.escape(fmt[pos:]))
     regex = "".join(parts).replace(r"\ ", " ")
-    return re.compile("^" + regex + "$")
+    return re.compile("^" + regex + ("(?: .*)?$" if extended else "$"))
 
 
 def unescape_log(value):
