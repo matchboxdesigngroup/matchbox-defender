@@ -19,7 +19,7 @@ import gzip  # noqa: E402
 import shutil  # noqa: E402
 import time  # noqa: E402
 
-from defender import accesslog, apply, errorlog, nginxgen, cli, common, config, nginxconf, sites  # noqa: E402
+from defender import accesslog, apply, errorlog, nginxgen, setup, cli, common, config, nginxconf, sites  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
@@ -448,6 +448,36 @@ class TestNginxGen(unittest.TestCase):
         self.assertEqual(apply.expired_keys({"s.com/x": rec}, later), ["s.com/x"])
         with self.assertRaises(common.ToolError):
             apply.make_block("s.com", "/a\x00", 60, now)
+
+
+class TestSetup(unittest.TestCase):
+    LINE = "include /etc/nginx/snippets/matchbox-defender.conf;"
+
+    def test_add_enforcement(self):
+        text = ("server {\n    listen 80;\n}\n"
+                "server { # c {\n    include /etc/nginx/snippets/blocklist.conf;\n    root \"/x{\";\n}\n"
+                "stream { server { listen 53; } }\n")
+        out, n = setup.add_enforcement(text, self.LINE)
+        self.assertEqual(n, 2)
+        self.assertEqual(out.count(self.LINE), 2)
+        self.assertLess(out.index("blocklist.conf;"), out.rindex(self.LINE))
+        self.assertNotIn(self.LINE, out[out.index("stream"):])
+        again, n2 = setup.add_enforcement(out, self.LINE)
+        self.assertEqual((again, n2), (out, 0))
+
+    def test_include_covers_any_spelling(self):
+        for inc in ("include conf.d/*.conf;", "include /etc/nginx/conf.d/*;",
+                    "include /etc/nginx/conf.d/*.conf;"):
+            self.assertTrue(setup.include_covers("http {\n    %s\n}" % inc,
+                                                 "/etc/nginx/conf.d/matchbox-defender.conf",
+                                                 "/etc/nginx"), inc)
+        self.assertFalse(setup.include_covers("# include conf.d/*.conf;\n",
+                                              "/etc/nginx/conf.d/x.conf", "/etc/nginx"))
+
+    def test_http_insert_point(self):
+        text = "events {}\nhttp {\n}\n"
+        self.assertEqual(text[setup.find_http_insert_point(text) - 1], "{")
+        self.assertIsNone(setup.find_http_insert_point("events {}"))
 
 
 if __name__ == "__main__":
