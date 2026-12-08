@@ -70,6 +70,14 @@ the `access_log` in each `server` block is paired with that block's first
 by none, is reported and skipped, never treated as all sites. With
 `host_from = filename` the site comes from the log filename via `host_regex`.
 
+## Log parsing
+
+Access logs are read in nginx's `combined` format by default, or any
+`log_format` string set in `[logs] format`. Plain and `.gz` files are read;
+lines that do not match are counted and skipped. Paths are normalised exactly
+as nginx builds `$uri` (query dropped, `%XX` decoded once with `%2F` becoming
+`/`, slashes merged, `.`/`..` resolved), checked against nginx 1.24.
+
 ## Global flags
 
 `--dry-run`, `--quiet`, `--json`, `--force`, `--config PATH`. Accepted before
