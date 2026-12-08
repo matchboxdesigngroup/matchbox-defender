@@ -99,14 +99,6 @@ def conf_prefix(dump_text):
     return os.path.dirname(main_config_path(dump_text))
 
 
-def dir_already_read(dump_text, directory):
-    """Does nginx already read some file in `directory` (e.g. conf.d)? Then an
-    include for it exists in some spelling, and adding another would make nginx
-    parse every file there twice."""
-    directory = os.path.normpath(directory)
-    return any(os.path.dirname(os.path.normpath(p)) == directory for p, _ in split_dump(dump_text))
-
-
 def include_patterns(text, prefix):
     for m in INCLUDE_RE.finditer(re.sub(r"#[^\n]*", "", text or "")):
         pattern = m.group(1).strip().strip("\"'")
@@ -187,8 +179,7 @@ def cmd_setup(args, out):
         notes.setdefault(path, []).append(note)
 
     main_conf = main_config_path(dump)
-    if not (apply.config_was_read(dump, map_conf) or include_covers(dump, map_conf, prefix)
-            or dir_already_read(dump, os.path.dirname(map_conf))):
+    if not (apply.config_was_read(dump, map_conf) or include_covers(dump, map_conf, prefix)):
         original = staged(main_conf)
         if original is None:
             raise ToolError("cannot read %s" % main_conf, EXIT_USAGE)
