@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.0.0 (V1)
+
+First release: automatically block nginx paths flooded with 4xx responses.
+
+- `watch` daemon: follows every site's access log, counts 404/410 (and
+  conditional 499s) per site and path across all clients, and blocks a path
+  at 5 hits in 60 seconds for 6 hours by default. Startup backfill (including
+  the previous rotation), `--observe` mode, SIGHUP reload, heartbeat.
+- Guards: never-block globs, recent 2xx/3xx protection with a state-change
+  rule, pins from `unblock --pin`, a circuit breaker and a cap on blocked paths.
+- Blocks are served by nginx from a `map "$server_name$uri"` and a
+  server-level `if`, before PHP is touched, with nginx-blocklist's
+  validate-then-commit, backup and rollback discipline.
+- Commands: `setup [--enforce]`, `block`, `unblock`, `list`, `test`, `status`,
+  `prune`, `flush`, `apply`, `check`, `analyze`, `config show|check`.
+- Audit log (`/var/log/matchbox-defender/events.log`) with Wazuh decoder and
+  rules, logrotate file, systemd unit, `install.sh`.

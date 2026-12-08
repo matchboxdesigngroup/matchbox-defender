@@ -10,18 +10,104 @@ and [nginx-ratelimit](https://github.com/matchboxdesigngroup/ratectl): same
 flags, same exit codes, same validate-then-commit discipline. Python 3.10+,
 standard library only.
 
-## Status
+## Why
 
-V1 in progress. See the tracking issue (#1). Every subcommand is registered
-but most are still stubs.
+On 8 December 2026, from 14:12 to 14:30 JST, a Blueprint Coffee site went
+down. 247 clients asked for about 30 product pages that no longer existed.
+None sent more than six requests, so the per-IP Wazuh rule (14 bad requests),
+its 100-per-minute alarm and `nginx-ratelimit strict` all stayed quiet. But
+WordPress builds every 404 from scratch and the cache does not keep them, so
+all 12 PHP workers were busy within 4 seconds and the CPU sat at 0% idle for
+16 minutes. Once the workers were saturated, requests stopped completing and
+the access log showed no 404s at all, only timeouts.
+
+The common factor was not the client, it was the **path**. Counting 4xx per
+path across all clients catches this shape in the first seconds, on low
+counts, and blocking a path that already returns 404 is low risk: the visitor
+gets the same answer, just from nginx instead of PHP.
 
 ## Install
 
 ```sh
-sudo install -d /usr/local/lib/matchbox-defender
-sudo cp -r defender /usr/local/lib/matchbox-defender/
-sudo install -m 0755 bin/matchbox-defender /usr/local/bin/matchbox-defender
+git clone https://github.com/matchboxdesigngroup/matchbox-defender.git
+cd matchbox-defender
+sudo ./install.sh
 ```
+
+`install.sh` installs the package to `/usr/local/lib/matchbox-defender`, the
+launcher to `/usr/local/bin/matchbox-defender`, the systemd unit, the
+logrotate file and a commented default config at
+`/etc/matchbox-defender/defender.conf` (kept if it already exists). It enables
+nothing and does not touch nginx. Needs Python 3.10+ (Ubuntu 22.04's system
+Python), no pip packages.
+
+## Rollout guide
+
+Do these steps on each server, in order.
+
+1. **Replay the last week.** Before anything touches nginx, see what defender
+   would have done:
+   ```sh
+   matchbox-defender analyze /var/log/nginx/*access.log /var/log/nginx/*access.log.[1-7]*
+   ```
+   Every "would block" line should be a path that is really dead. If a real
+   page shows up, add it to `never_block` or raise `threshold`, and re-run.
+   `matchbox-defender config check` and `matchbox-defender check` should show
+   every site's log attributed and parsing.
+2. **Wire nginx.** Preview, then apply:
+   ```sh
+   sudo matchbox-defender setup --enforce --dry-run
+   sudo matchbox-defender setup --enforce
+   sudo nginx -t && sudo systemctl reload nginx
+   sudo matchbox-defender check
+   ```
+3. **Observe.** Run the daemon in observe-only mode for a few days (a week
+   covers weekly traffic patterns):
+   ```sh
+   sudo systemctl edit matchbox-defender    # ExecStart=  then  ExecStart=/usr/local/bin/matchbox-defender watch --observe
+   sudo systemctl enable --now matchbox-defender
+   grep '"observe":true' /var/log/matchbox-defender/events.log
+   ```
+   Every `block` event there is something it would have blocked.
+4. **Enable blocking.** Remove the override (`sudo systemctl revert
+   matchbox-defender && sudo systemctl restart matchbox-defender`). Watch
+   `journalctl -u matchbox-defender -f`, `matchbox-defender list` and the
+   Wazuh alerts (`contrib/wazuh/`).
+5. **If a real page gets blocked:**
+   ```sh
+   sudo matchbox-defender unblock example.com /the/page/ --pin   # unblock now, keep the detector off it for block.duration
+   ```
+   then add it to `never_block` in the config for good
+   (`never_block = ... example.com:/the/page/`) and `sudo systemctl reload
+   matchbox-defender`. `matchbox-defender test example.com/the/page/` shows
+   which guard now protects it.
+
+## Safety guards
+
+- **Never-block list** (`guards.never_block`): `/`, `/wp-admin/*`,
+  `/wp-login.php`, `/wp-json/*`, `/xmlrpc.php`, `/robots.txt`,
+  `/favicon.ico`, `/.well-known/*` by default, optionally per site.
+- **Recent success**: a path that served 2xx/3xx within the last hour is not
+  blocked, until it returns `state_change_after` (5) 404/410s in a row with no
+  success in between (the page was removed).
+- **499s** count only on a path that already logged a 404/410 in the window
+  and has not served a 2xx/3xx recently.
+- **Pins** from `unblock --pin`.
+- **Circuit breaker**: more than `max_new_per_minute` (50) new blocks in a
+  minute stops blocking and raises a high-level Wazuh alert.
+- **Cap**: at most `max_paths` (500) paths blocked at once.
+- Blocks expire (`duration`, 6h). Every nginx change is validated with
+  `nginx -t`, backed up and rolled back on failure; `nginx -T` must show
+  nginx reads the files and some server block enforces them before a reload.
+
+## Coexistence with nginx-blocklist and nginx-ratelimit
+
+The three tools share flags, exit codes and the validate-then-commit
+discipline, and use separate files and variables (`$bad_client` for
+nginx-blocklist, `$defender_block` here). In a server block that includes
+nginx-blocklist's snippet, `setup --enforce` puts defender's include after it,
+so a blocked client still gets 444 first. 401/403/429/444 responses (auth,
+ratectl and nginx-blocklist) never count toward a path's total.
 
 ## Configuration
 
@@ -263,8 +349,14 @@ or after the subcommand.
 ## Testing
 
 ```sh
-tests/run-all.sh
+tests/run-all.sh                 # unit tests, then integration (needs nginx; run as root)
+DEFENDER_BENCH=1 python3 -m unittest tests.test_unit   # include the 1M-line parse benchmark
 ```
+
+Integration tests drive private, unprivileged nginx instances on 127.0.0.1
+high ports (`tests/integration.sh`, `it_setup.sh`, `it_watch.sh`). CI also
+installs defender on fresh Ubuntu 22.04 and 24.04 containers and follows this
+README to a blocked path (`tests/smoke_install.sh`).
 
 Every path and the nginx binary can be overridden with `MATCHBOX_DEFENDER_*`
 environment variables (see `defender/common.py`), so tests run without root.

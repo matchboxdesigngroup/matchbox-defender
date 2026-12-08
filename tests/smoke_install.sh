@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Follow the README on a fresh Ubuntu container, from install to a blocked path.
+#   docker run --rm -v "$PWD":/src -w /src ubuntu:22.04 tests/smoke_install.sh
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq && apt-get install -y -qq nginx python3 curl >/dev/null
+cp -r /src /tmp/defender && cd /tmp/defender
+
+./install.sh
+nginx                                    # Ubuntu's stock config and default site
+matchbox-defender --version
+matchbox-defender setup --enforce --dry-run >/dev/null
+matchbox-defender setup --enforce
+nginx -t && nginx -s reload && sleep 1
+before=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/index.nginx-debian.html)
+[ "$before" = 200 ] || { echo "expected 200 before blocking, got $before"; exit 1; }
+# The stock default site's first server_name is `_`.
+matchbox-defender block _ /index.nginx-debian.html --reason smoke
+sleep 1
+after=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/index.nginx-debian.html)
+[ "$after" = 404 ] || { echo "expected 404 after blocking, got $after"; exit 1; }
+matchbox-defender list
+matchbox-defender check || true          # no watch daemon here: WARN/FAIL expected for it
+matchbox-defender unblock _ /index.nginx-debian.html
+sleep 1
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/index.nginx-debian.html)" = 200 ]
+echo "smoke install: ok"

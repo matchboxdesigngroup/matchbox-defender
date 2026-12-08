@@ -25,3 +25,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y nginx
       - name: Integration tests
         run: sudo -E tests/integration.sh
+
+  smoke-install:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD":/src -w /src ${{ matrix.image }} tests/smoke_install.sh
