@@ -324,6 +324,15 @@ class TestAccessLog(unittest.TestCase):
         self.assertEqual(recs[5].path, "/abs/path")
         self.assertEqual(recs[5].user_agent, 'Agent "quoted"')
 
+    def test_combined_with_trailing_fields(self):
+        rx = accesslog.compile_format("combined")
+        line = ('44.196.172.251 - - [08/Dec/2026:00:18:53 -0600] "GET /robots.txt HTTP/2.0" 301 '
+                '162 "-" "Mozilla/5.0 (Gort)" "44.196.172.251"')
+        m = rx.match(line)
+        self.assertEqual((m.group("status"), m.group("http_user_agent")), ("301", "Mozilla/5.0 (Gort)"))
+        self.assertTrue(rx.match(line.rsplit(" ", 1)[0]))
+        self.assertIsNone(rx.match(line.replace('" 301', '"x 301')))
+
     def test_gzip(self):
         d = tempfile.mkdtemp()
         gz = os.path.join(d, "access.log.2.gz")

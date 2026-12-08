@@ -162,8 +162,9 @@ by none, is reported and skipped, never treated as all sites. With
 
 ## Log parsing
 
-Access logs are read in nginx's `combined` format by default, or any
-`log_format` string set in `[logs] format`. Plain and `.gz` files are read;
+Access logs are read in nginx's `combined` format by default (extra fields
+appended after it, such as SpinupWP's `"$http_x_forwarded_for"`, are
+allowed), or any `log_format` string set in `[logs] format`. Plain and `.gz` files are read;
 lines that do not match are counted and skipped. Paths are normalised exactly
 as nginx builds `$uri` (query dropped, `%XX` decoded once with `%2F` becoming
 `/`, slashes merged, `.`/`..` resolved), checked against nginx 1.24.

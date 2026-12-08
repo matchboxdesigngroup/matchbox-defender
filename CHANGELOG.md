@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `format = combined` now accepts extra fields after the combined ones, such
+  as SpinupWP's trailing `"$http_x_forwarded_for"`.
+
 - Default log globs now include SpinupWP's `/var/log/spinupwp/*/access.log`
   and `error.log` (the old `/var/log/nginx` globs are kept).
 - Default `threshold` is now 2 (was 5): a path is blocked at 2 qualifying
