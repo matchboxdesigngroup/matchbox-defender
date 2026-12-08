@@ -1,0 +1,436 @@
+"""`watch`: follow nginx access logs and block flooded paths in real time.
+
+In the Blueprint Coffee incident every PHP worker was busy four seconds into
+the flood, so this polls the logs a few times a second rather than running
+from cron. It never crashes on a bad line or a failed apply.
+"""
+
+import datetime
+import glob
+import heapq
+import os
+import signal
+import sys
+import time
+
+from defender import apply, events, nginxgen
+from defender.accesslog import AccessLogParser, open_log
+from defender.common import EXIT_OK, ToolError, env_path, iso, parse_duration, utcnow
+from defender.config import build_site_map, load_config
+from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
+from defender.manual import heartbeat_path
+
+POLL_INTERVAL = 0.2
+HEARTBEAT_EVERY = 30
+SYNC_EVERY = 30
+LOOKUP_BUDGET = 3.0
+MAX_BACKOFF = 300
+
+
+def log(level, msg, **kw):
+    """One journald-friendly line on stderr."""
+    extra = "".join(" %s=%s" % (k, v) for k, v in kw.items() if v is not None)
+    print("%s %s%s" % (level, msg, extra), file=sys.stderr, flush=True)
+
+
+# ------------------------------------------------------------------ following
+
+class Followed:
+    """One log file followed like `tail -F`."""
+
+    def __init__(self, path, from_start=False):
+        self.path = path
+        self.fh = None
+        self.inode = None
+        self.buf = ""
+        self.open(from_start)
+
+    def open(self, from_start):
+        try:
+            fh = open(self.path, "r", encoding="utf-8", errors="surrogateescape")
+            st = os.fstat(fh.fileno())
+        except OSError:
+            self.fh, self.inode = None, None
+            return
+        if not from_start:
+            fh.seek(st.st_size)
+        self.fh, self.inode, self.buf = fh, st.st_ino, ""
+
+    def _drain(self):
+        if self.fh is None:
+            return []
+        data = self.fh.read()
+        if not data:
+            return []
+        data = self.buf + data
+        lines = data.split("\n")
+        self.buf = lines.pop()  # partial last line waits for its newline
+        return lines
+
+    def poll(self):
+        """New complete lines, handling rotation (new inode) and truncation."""
+        lines = self._drain()
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return lines  # gone for now; keep the old handle until it reappears
+        if self.fh is None or st.st_ino != self.inode:
+            lines += self._drain()      # finish the rotated file
+            if self.fh is not None:
+                self.fh.close()
+            self.open(from_start=True)  # the new file starts empty
+            lines += self._drain()
+        elif st.st_size < self.fh.tell():
+            self.fh.seek(0)             # truncated in place (copytruncate)
+            self.buf = ""
+            lines += self._drain()
+        return lines
+
+    def close(self):
+        if self.fh is not None:
+            self.fh.close()
+
+
+def previous_rotation(path):
+    """The file logrotate made from `path` last time: `.1`, else `.1.gz`."""
+    for candidate in (path + ".1", path + ".1.gz"):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _line_time(parser, line):
+    rec = parser.parse(line)
+    return rec.time.timestamp() if rec else None
+
+
+def seek_plain(path, parser, cutoff):
+    """Byte offset of the first line at or after `cutoff` (binary search), so the
+    backfill never reads more than it needs of a big plain file."""
+    size = os.path.getsize(path)
+    lo, hi = 0, size
+    with open(path, "rb") as fh:
+        while hi - lo > 65536:
+            mid = (lo + hi) // 2
+            fh.seek(mid)
+            fh.readline()
+            ts = None
+            for _ in range(50):
+                raw = fh.readline()
+                if not raw:
+                    break
+                ts = _line_time(parser, raw.decode("utf-8", "surrogateescape"))
+                if ts is not None:
+                    break
+            if ts is None or ts >= cutoff:
+                hi = mid
+            else:
+                lo = mid
+    return lo
+
+
+def backfill_records(path, parser, host, cutoff, end=None):
+    """Records at or after `cutoff` from one file (plain or .gz), up to byte `end`."""
+    if path.endswith(".gz"):
+        fh = open_log(path)
+    else:
+        fh = open(path, "r", encoding="utf-8", errors="surrogateescape")
+        fh.seek(seek_plain(path, parser, cutoff))
+    read = 0
+    with fh:
+        for line in fh:
+            read += len(line)
+            if end is not None and read > end:
+                break
+            rec = parser.parse(line, host)
+            if rec is not None and rec.time.timestamp() >= cutoff:
+                yield rec.time.timestamp(), id(rec), rec
+
+
+# ------------------------------------------------------------------ the daemon
+
+class Watcher:
+    def __init__(self, args, out):
+        self.args = args
+        self.out = out
+        self.observe = bool(args.observe)
+        self.cfg = load_config(args)
+        self.parser = AccessLogParser(self.cfg.format, self.cfg.ignore_query)
+        self.det = Detector(self.cfg)
+        self.files = {}
+        self.site_map = None
+        self.pending = []           # BlockDecisions waiting for the next apply
+        self.last_apply = 0.0
+        self.backoff = 0.0
+        self.retry_at = 0.0
+        self.stop = False
+        self.hup = False
+        self.breaker_open = False
+        self.evictions_at_start = 0
+        self.backfill = parse_duration(args.backfill) if args.backfill is not None \
+            else self.cfg.recent_success_window
+
+    # -------------------------------------------------------------- setup
+
+    def refresh_sites(self):
+        try:
+            self.site_map = build_site_map(self.cfg)
+        except ToolError as exc:
+            log("error", "site attribution failed; lines without a site are skipped",
+                reason=exc.message)
+            self.site_map = None
+        if self.site_map is not None:
+            for problem in self.site_map.problems():
+                log("warn", problem)
+
+    def site_for(self, path):
+        return self.site_map.site_for(path) if self.site_map is not None else None
+
+    def live_paths(self):
+        return self.cfg.access_logs()
+
+    def sync_state(self):
+        try:
+            self.det.sync_from_state(apply.load_state())
+        except ToolError as exc:
+            log("error", "cannot read state", reason=exc.message)
+
+    def run_backfill(self, now):
+        if self.backfill <= 0:
+            return 0
+        cutoff = now - self.backfill
+        streams = []
+        for path in self.live_paths():
+            host = self.site_for(path)
+            prev = previous_rotation(path)
+            if prev:
+                streams.append(backfill_records(prev, self.parser, host, cutoff))
+            # Only up to where live following will start, so no line is fed twice.
+            end = self.files[path].fh.tell() if path in self.files and self.files[path].fh else None
+            streams.append(backfill_records(path, self.parser, host, cutoff, end))
+        self.det.decide_after = now - self.cfg.window
+        n = 0
+        for _ts, _id, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):
+            self.handle(self.det.feed(rec))
+            n += 1
+        self.det.decide_after = None
+        return n
+
+    def follow_new_files(self, startup=False):
+        current = set(self.live_paths())
+        added = False
+        for path in sorted(current - set(self.files)):
+            self.files[path] = Followed(path, from_start=not startup)
+            log("info", "following", file=path, site=self.site_for(path))
+            added = True
+        for path in sorted(set(self.files) - current):
+            if not os.path.exists(path):
+                self.files.pop(path).close()
+                log("info", "file gone, no longer following", file=path)
+        return added
+
+    # -------------------------------------------------------------- events
+
+    def handle(self, evts):
+        for e in evts:
+            if isinstance(e, BlockDecision):
+                self.pending.append(e)
+                log("info", "would block" if self.observe else "decided to block",
+                    host=e.host, path=e.path, hits=e.hits, clients=e.clients)
+            elif isinstance(e, Suppressed):
+                if e.reason == "circuit_breaker":
+                    if not self.breaker_open:
+                        self.breaker_open = True
+                        log("error", "CIRCUIT BREAKER: more than %d new blocks in a minute; "
+                            "not blocking until it clears" % self.cfg.max_new_per_minute)
+                        events.emit("circuit_breaker", host=e.host, path=e.path, hits=e.hits,
+                                    clients=e.clients, window=self.cfg.window,
+                                    reason="max_new_per_minute=%d" % self.cfg.max_new_per_minute,
+                                    observe=self.observe)
+                    continue
+                events.emit("suppressed", host=e.host, path=e.path, hits=e.hits,
+                            clients=e.clients, window=self.cfg.window, reason=e.reason,
+                            observe=self.observe)
+            elif isinstance(e, StateChanged):
+                log("info", "state changed: real page now 404ing", host=e.host, path=e.path,
+                    run=e.run_length)
+            if isinstance(e, BlockDecision) and self.breaker_open:
+                self.breaker_open = False
+                log("info", "circuit breaker cleared")
+
+    def lookup_successes(self, decisions):
+        """Before blocking a path the detector has no success memory for (after
+        LRU evictions), scan its current and previous log for a 2xx/3xx within
+        recent_success_window. Batched: one pass per file, capped in time."""
+        if self.det.evictions <= self.evictions_at_start:
+            return decisions
+        wanted = {}
+        for d in decisions:
+            if not self.det.has_success_memory((d.host, d.path)):
+                wanted.setdefault(d.host, set()).add(d.path)
+        if not wanted:
+            return decisions
+        found, deadline = {}, time.monotonic() + LOOKUP_BUDGET
+        cutoff = time.time() - self.cfg.recent_success_window
+        complete = True
+        for path in self.live_paths():
+            host = self.site_for(path)
+            if host not in wanted:
+                continue
+            for f in filter(None, (previous_rotation(path), path)):
+                for _ts, _id, rec in backfill_records(f, self.parser, host, cutoff):
+                    if time.monotonic() > deadline:
+                        complete = False
+                        break
+                    if rec.path in wanted.get(rec.host, ()) and 200 <= rec.status < 400:
+                        found[(rec.host, rec.path)] = rec.time.timestamp()
+        if not complete:
+            log("warn", "success lookup hit its %gs cap; blocking without a complete check"
+                % LOOKUP_BUDGET)
+        keep = []
+        for d in decisions:
+            ts = found.get((d.host, d.path))
+            if ts is None:
+                keep.append(d)
+            else:
+                self.det.note_success((d.host, d.path), ts)
+                log("info", "not blocking: served 2xx/3xx recently", host=d.host, path=d.path)
+        return keep
+
+    def flush_pending(self, now):
+        if not self.pending or now < self.retry_at:
+            return
+        if not self.observe and now - self.last_apply < self.cfg.reload_interval:
+            return
+        decisions, self.pending = self.pending, []
+        if self.observe:
+            for d in decisions:
+                events.emit("block", host=d.host, path=d.path, hits=d.hits, clients=d.clients,
+                            window=self.cfg.window, duration=self.cfg.duration,
+                            source="auto", observe=True)
+            return
+        decisions = self.lookup_successes(decisions)
+        stamp = utcnow()
+        recs = []
+        for d in decisions:
+            try:
+                recs.append(apply.make_block(d.host, d.path, self.cfg.duration, stamp,
+                                             hits=d.hits, clients=d.clients, source="auto"))
+            except ToolError as exc:
+                log("warn", "cannot block", host=d.host, path=d.path, reason=exc.message)
+        if not recs:
+            return
+        self.apply(recs, now)
+
+    def apply(self, recs, now):
+        try:
+            result = apply.apply_blocks(self.cfg, self.out, add=recs, action="watch",
+                                        source="auto")
+        except ToolError as exc:
+            self.backoff = min(MAX_BACKOFF, max(self.cfg.reload_interval, self.backoff * 2 or 5))
+            self.retry_at = now + self.backoff
+            self.pending = [BlockDecision(r["host"], r["path"], 0, 0, r.get("hits") or 0,
+                                          r.get("clients") or 0) for r in recs] + self.pending
+            log("error", "apply failed; retrying later", exit=exc.exit_code,
+                reason=exc.message, backoff="%ds" % self.backoff)
+            return
+        self.backoff, self.last_apply = 0.0, time.time()
+        log("info", "applied", added=len(result["added"]), extended=len(result["extended"]),
+            expired=len(result["expired"]), total=result["count"],
+            reloaded=result.get("reloaded"))
+        self.sync_state()
+
+    def expire(self, now):
+        if self.observe:
+            return
+        state = apply.load_state()
+        if apply.expired_keys(state["blocks"], utcnow()) and now - self.last_apply >= self.cfg.reload_interval:
+            self.apply([], now)
+
+    def reload_config(self):
+        try:
+            cfg = load_config(self.args)
+        except ToolError as exc:
+            log("error", "config reload failed; keeping the previous config", reason=exc.message)
+            return
+        self.cfg = cfg
+        self.parser = AccessLogParser(cfg.format, cfg.ignore_query)
+        self.det.cfg = cfg
+        self.det.statuses = frozenset(cfg.statuses)
+        self.refresh_sites()
+        events.emit("config_reloaded", source="manual", observe=self.observe)
+        log("info", "config reloaded")
+
+    # -------------------------------------------------------------- loop
+
+    def heartbeat(self):
+        path = heartbeat_path()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(iso(utcnow()) + "\n")
+        except OSError as exc:
+            log("warn", "cannot write heartbeat", reason=exc.strerror)
+
+    def run(self):
+        signal.signal(signal.SIGTERM, self._on_stop)
+        signal.signal(signal.SIGINT, self._on_stop)
+        signal.signal(signal.SIGHUP, self._on_hup)
+        self.refresh_sites()
+        self.sync_state()
+        self.follow_new_files(startup=True)
+        start = time.time()
+        n = self.run_backfill(start)
+        self.evictions_at_start = self.det.evictions
+        log("info", "watching", files=len(self.files), backfilled=n,
+            observe=self.observe or None)
+        self.heartbeat()
+        last_hb = last_sync = last_glob = time.time()
+        while not self.stop:
+            now = time.time()
+            for path, f in list(self.files.items()):
+                host = self.site_for(path)
+                for line in f.poll():
+                    rec = self.parser.parse(line, host)
+                    if rec is not None:
+                        self.handle(self.det.feed(rec))
+            self.flush_pending(now)
+            if now - last_glob >= 2:
+                last_glob = now
+                if self.follow_new_files():
+                    self.refresh_sites()
+            if now - last_sync >= SYNC_EVERY:
+                last_sync = now
+                self.sync_state()
+                self.expire(now)
+            if now - last_hb >= HEARTBEAT_EVERY:
+                last_hb = now
+                self.heartbeat()
+            if self.hup:
+                self.hup = False
+                self.reload_config()
+            time.sleep(POLL_INTERVAL)
+        for f in self.files.values():
+            f.close()
+        log("info", "stopped")
+        return EXIT_OK
+
+    def _on_stop(self, *_):
+        self.stop = True
+
+    def _on_hup(self, *_):
+        self.hup = True
+
+
+def add_arguments(p):
+    p.add_argument("--observe", action="store_true",
+                   help="log every decision as 'would block' and change nothing")
+    p.add_argument("--backfill", metavar="DURATION",
+                   help="history to read at startup (default: guards.recent_success_window; "
+                        "0 disables)")
+
+
+def cmd_watch(args, out):
+    if not args.observe:
+        apply.require_root()
+    return Watcher(args, out).run()

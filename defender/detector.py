@@ -82,6 +82,9 @@ class Detector:
         self.recent_decisions = deque() # decision timestamps, for the breaker
         self.evictions = 0
         self.records = 0
+        # Records older than this (epoch) only seed memory, never decide:
+        # the watch backfill uses it so an old flood causes no blocks.
+        self.decide_after = None
         self._last_sweep = 0.0
 
     # ------------------------------------------------------------ block set
@@ -167,6 +170,14 @@ class Detector:
             return [StateChanged(key[0], key[1], ts, s.last, s.run)]
         return []
 
+    def has_success_memory(self, key):
+        return key in self.success
+
+    def note_success(self, key, ts):
+        """Record a 2xx/3xx found outside the stream (watch's on-demand lookup)."""
+        self._note_success(key, ts)
+        self.blocked.pop(key, None)
+
     def _recent_success(self, key, ts):
         s = self.success.get(key)
         return s is not None and ts - s.last <= self.cfg.recent_success_window
@@ -202,6 +213,8 @@ class Detector:
             else:
                 del t.clients[old]
         if len(t.hits) < self.cfg.threshold:
+            return []
+        if self.decide_after is not None and ts < self.decide_after:
             return []
         clients = len(t.clients)
         if clients < self.cfg.min_clients:

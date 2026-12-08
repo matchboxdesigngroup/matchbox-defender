@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from defender import __version__, analyze, apply, check, config, manual, setup
+from defender import __version__, analyze, apply, check, config, manual, setup, watch
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -91,6 +91,7 @@ def build_parser():
     p.add_argument("target", help="URL, host/path, or host (with path as a second argument)")
     p.add_argument("path", nargs="?")
     analyze.add_arguments(parsers["analyze"])
+    watch.add_arguments(parsers["watch"])
     parsers["flush"].add_argument("--yes", action="store_true", help="confirm")
     parsers["config"].add_argument("action", choices=("show", "check"),
                                    help="show the effective config, or validate it")
@@ -109,6 +110,7 @@ COMMANDS["apply"] = apply.cmd_apply
 COMMANDS["setup"] = setup.cmd_setup
 COMMANDS["check"] = check.cmd_check
 COMMANDS["analyze"] = analyze.cmd_analyze
+COMMANDS["watch"] = watch.cmd_watch
 for _name in ("block", "unblock", "list", "test", "prune", "flush", "status"):
     COMMANDS[_name] = getattr(manual, "cmd_" + _name)
 for _name, _aliases in ALIASES.items():

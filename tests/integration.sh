@@ -178,4 +178,5 @@ grep -q new-path "$D/matchbox-defender-paths.conf" && bad "nothing changed" || o
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 "$ROOT/tests/it_setup.sh"; setup_rc=$?
-[ "$fail" -eq 0 ] && [ "$setup_rc" -eq 0 ]
+"$ROOT/tests/it_watch.sh"; watch_rc=$?
+[ "$fail" -eq 0 ] && [ "$setup_rc" -eq 0 ] && [ "$watch_rc" -eq 0 ]
