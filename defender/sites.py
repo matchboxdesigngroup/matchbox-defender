@@ -21,8 +21,11 @@ class SiteMap:
         self.unsupported = []  # regex first server_names, which cannot key a block
 
     def site_for(self, path):
-        """Site for a log file path, or None if unmapped or ambiguous."""
-        return self.sites.get(os.path.realpath(path))
+        """Site for a log file path (or a rotated copy of it), or None."""
+        site = self.sites.get(os.path.realpath(path))
+        if site is None and live_name(path) != path:
+            site = self.sites.get(os.path.realpath(live_name(path)))
+        return site
 
     def problems(self):
         return ["%s is written by several sites (%s); skipped"
@@ -30,6 +33,14 @@ class SiteMap:
                 for path, names in sorted(self.ambiguous.items())] + [
             "server block with regex server_name %s cannot be blocked by path; "
             "put a plain name first" % name for name in self.unsupported]
+
+
+ROTATED_RE = re.compile(r"(\.\d+)?(\.gz)?$")
+
+
+def live_name(path):
+    """`access.log.1` / `access.log.2.gz` -> `access.log` (logrotate's naming)."""
+    return ROTATED_RE.sub("", path) or path
 
 
 def _access_logs(directives, prefix):
@@ -81,7 +92,7 @@ def from_filenames(paths, host_regex):
     rx = re.compile(host_regex)
     result = SiteMap()
     for path in paths:
-        match = rx.search(os.path.basename(path))
+        match = rx.search(os.path.basename(live_name(path)))
         if match and match.group("host"):
             real = os.path.realpath(path)
             result.sites[real] = match.group("host")
