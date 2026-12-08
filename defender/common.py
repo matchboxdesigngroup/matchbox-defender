@@ -24,11 +24,11 @@ PATH_DEFAULTS = {
     "CONFIG": "/etc/matchbox-defender/defender.conf",
     "NEVER_BLOCK": "/etc/matchbox-defender/never-block",
     # http-context map wrapper, picked up by `include conf.d/*.conf;`.
-    "MAP_CONF": "/etc/nginx/conf.d/defender.conf",
+    "MAP_CONF": "/etc/nginx/conf.d/matchbox-defender.conf",
     # Generated map entries, included inside the map block (not in conf.d).
-    "ENTRIES": "/etc/nginx/defender_blocks.conf",
+    "ENTRIES": "/etc/nginx/matchbox-defender-paths.conf",
     # server-context enforcement snippet.
-    "SNIPPET": "/etc/nginx/snippets/defender.conf",
+    "SNIPPET": "/etc/nginx/snippets/matchbox-defender.conf",
     "STATE_DIR": "/var/lib/matchbox-defender",
     "LOG_DIR": "/var/log/nginx",
     "EVENT_LOG": "/var/log/matchbox-defender/events.jsonl",
@@ -117,11 +117,30 @@ def human_duration(seconds):
     return "%ds" % seconds
 
 
+def utcnow():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def iso(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(text):
+    import datetime
+    try:
+        return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except (ValueError, TypeError):
+        return None
+
+
 def run(cmd, timeout=30):
     """Run a command, return (returncode, stdout, stderr). Never raises on exit."""
     import subprocess
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(cmd, capture_output=True, timeout=timeout, encoding="utf-8",
+                             errors="surrogateescape")
     except FileNotFoundError:
         return 127, "", "%s: not found" % cmd[0]
     except subprocess.TimeoutExpired:

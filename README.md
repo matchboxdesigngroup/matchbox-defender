@@ -78,6 +78,49 @@ lines that do not match are counted and skipped. Paths are normalised exactly
 as nginx builds `$uri` (query dropped, `%XX` decoded once with `%2F` becoming
 `/`, slashes merged, `.`/`..` resolved), checked against nginx 1.24.
 
+## How blocks reach nginx
+
+Three generated files, each rewritten whole (same split as nginx-blocklist):
+
+| File | Context | Contents |
+|------|---------|----------|
+| `/etc/nginx/conf.d/matchbox-defender.conf` | http | `map "$server_name$uri" $defender_block { default 0; include ...paths.conf; }` plus `map_hash_*` sizes |
+| `/etc/nginx/matchbox-defender-paths.conf` | inside the map only | one `"host/path" 1;` line per block, sorted |
+| `/etc/nginx/snippets/matchbox-defender.conf` | server | `if ($defender_block) { return 404; }` |
+
+`map` is http-context and `return` is server-context, so they cannot share a
+file; the paths file lives outside `conf.d` because `include conf.d/*.conf`
+would also read it at http level, where a bare `"key" 1;` is a syntax error.
+Every change is backed up (20 kept under `/var/lib/matchbox-defender/backups`),
+written atomically, checked with `nginx -t`, rolled back on failure (exit 2),
+and confirmed with `nginx -T` (both files read, some server block acting on
+`$defender_block`) before `nginx -s reload`. Expired blocks are dropped on
+every apply. `matchbox-defender apply` reloads if the files on disk are ahead
+of nginx.
+
+Verified against nginx 1.24 by `tests/integration.sh`:
+
+- **Keys are `$server_name$uri`.** `www.` and bare-domain requests to one
+  server block share a block, and a spoofed `Host` header cannot dodge it.
+  Server blocks whose first `server_name` is a regex are reported and not
+  blocked.
+- **Quoting.** Keys are double-quoted with only `\` and `"` escaped; `;`,
+  `{`, `$`, spaces, `'` and a leading `~` are then literal. Paths with control
+  bytes are refused. A fuzz test blocks 60 random-byte paths, `nginx -t`
+  passes, and each matches literally.
+- **`map_hash_bucket_size`.** nginx's default (64) fails on keys longer than
+  about 50 bytes, so the wrapper sets `map_hash_bucket_size` (power of two that
+  fits the longest key) and `map_hash_max_size` before the map. 500 keys of
+  1,000-character paths need 2048 and apply cleanly. Keys over 2,000 bytes are
+  refused. If the operator sets `map_hash_bucket_size` elsewhere, defender
+  stops emitting it and refuses keys that would not fit.
+- **The server-level `if` runs before location matching**, so a blocked path
+  never reaches `try_files` or the upstream; static files and
+  `/.well-known/` are unaffected. The access log records the defender status.
+- **Normalisation matches**: `//shop/./x/../vst%2Dbaskets/` hits the block for
+  `/shop/vst-baskets/`, and query strings are ignored.
+- A missing paths file is `[emerg]`, so flushing empties it and never removes it.
+
 ## Global flags
 
 `--dry-run`, `--quiet`, `--json`, `--force`, `--config PATH`. Accepted before

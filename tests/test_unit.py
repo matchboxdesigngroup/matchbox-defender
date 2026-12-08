@@ -19,7 +19,7 @@ import gzip  # noqa: E402
 import shutil  # noqa: E402
 import time  # noqa: E402
 
-from defender import accesslog, errorlog, cli, common, config, nginxconf, sites  # noqa: E402
+from defender import accesslog, apply, errorlog, nginxgen, cli, common, config, nginxconf, sites  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
@@ -119,6 +119,7 @@ server { server_name b.com; access_log /var/log/nginx/shared.log; }
 server { server_name quiet.com; access_log off; }
 server { server_name inherit.com; }
 server { server_name _; access_log /var/log/nginx/default.log; }
+server { server_name ~^(www\\.)?rx\\.com$; access_log /var/log/nginx/rx.log; }
 """
 
 
@@ -262,6 +263,7 @@ class TestSiteAttribution(unittest.TestCase):
         self.assertEqual(m.site_for("/var/log/nginx/access.log"), "inherit.com")
         self.assertIsNone(m.site_for("/var/log/nginx/default.log"))
         self.assertNotIn("quiet.com", m.sites.values())
+        self.assertTrue(any("regex server_name" in p for p in m.problems()))
 
     def test_symlinked_log_resolves(self):
         d = tempfile.mkdtemp()
@@ -395,6 +397,57 @@ class TestErrorLog(unittest.TestCase):
         with open(os.path.join(FIXTURES, "error.log"), "rb") as src, gzip.open(gz, "wb") as dst:
             shutil.copyfileobj(src, dst)
         self.assertEqual(len(list(errorlog.parse_file(gz, errorlog.ErrorLogParser()))), 9)
+
+
+class TestNginxGen(unittest.TestCase):
+    def test_quote_escapes_only_backslash_and_quote(self):
+        self.assertEqual(nginxgen.quote('h/a"b\\c;{$x} ~'), '"h/a\\"b\\\\c;{$x} ~"')
+
+    def test_check_key(self):
+        nginxgen.check_key("shop.com", "/ok path/;{}")
+        for host, path in (("shop.com", "/a\nb"), ("~rx", "/a"), ("shop.com", "rel"),
+                           ("", "/a"), ("shop.com", "/" + "x" * 2000), ("a b", "/x")):
+            with self.subTest(host=host, path=path[:20]):
+                with self.assertRaises(nginxgen.KeyError_):
+                    nginxgen.check_key(host, path)
+
+    def test_bucket_size(self):
+        self.assertEqual(nginxgen.bucket_size_for([]), 128)
+        self.assertEqual(nginxgen.bucket_size_for(["h/" + "x" * 100]), 128)
+        # verified on nginx 1.24: ~1010-byte keys fail at 1024 and pass at 2048
+        self.assertEqual(nginxgen.bucket_size_for(["site.test/" + "y" * 1003]), 2048)
+        self.assertEqual(nginxgen.max_size_for(range(1000)), 4000)
+
+    def test_render_is_sorted_and_deterministic(self):
+        blocks = {"b.com/z": {"added": "T1", "hits": 3}, "a.com/y": {"added": "T2", "source": "x y"}}
+        one = nginxgen.render_entries(blocks, "2026-01-01T00:00:00Z")
+        two = nginxgen.render_entries(dict(reversed(list(blocks.items()))), "2026-02-02T00:00:00Z")
+        self.assertNotEqual(one, two)
+        self.assertTrue(nginxgen.same_config(one, two))
+        self.assertLess(one.index("a.com/y"), one.index("b.com/z"))
+        self.assertIn("source=x_y", one)
+        self.assertEqual(nginxgen.parse_entries_keys(one), ["a.com/y", "b.com/z"])
+        self.assertIn("return 444;", nginxgen.render_snippet(444))
+        wrapper = nginxgen.render_wrapper("/e.conf", blocks)
+        self.assertIn("include /e.conf;", wrapper)
+        self.assertLess(wrapper.index("map_hash_bucket_size"), wrapper.index("map "))
+        self.assertNotIn("map_hash", nginxgen.render_wrapper("/e.conf", blocks, False))
+
+    def test_external_hash_settings(self):
+        dump = ("# configuration file /etc/nginx/nginx.conf:\nhttp { map_hash_bucket_size 256; "
+                "# map_hash_max_size 9;\n}\n# configuration file /etc/nginx/conf.d/ours.conf:\n"
+                "map_hash_bucket_size 128;\n")
+        self.assertEqual(apply.external_hash_settings(dump, "/etc/nginx/conf.d/ours.conf"),
+                         {"map_hash_bucket_size": 256})
+
+    def test_expired_and_make_block(self):
+        now = common.parse_iso("2026-12-08T00:00:00Z")
+        rec = apply.make_block("s.com", "/x", 60, now)
+        self.assertEqual(rec["expires"], "2026-12-08T00:01:00Z")
+        later = now + datetime.timedelta(seconds=61)
+        self.assertEqual(apply.expired_keys({"s.com/x": rec}, later), ["s.com/x"])
+        with self.assertRaises(common.ToolError):
+            apply.make_block("s.com", "/a\x00", 60, now)
 
 
 if __name__ == "__main__":

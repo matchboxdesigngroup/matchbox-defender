@@ -24,6 +24,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y nginx
       - name: Integration tests
-        run: |
-          if [ -x tests/integration.sh ]; then tests/integration.sh
-          else echo "no integration tests yet"; fi
+        run: sudo -E tests/integration.sh

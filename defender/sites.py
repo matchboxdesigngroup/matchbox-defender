@@ -18,6 +18,7 @@ class SiteMap:
         self.sites = {}        # realpath -> site name (unambiguous only)
         self.ambiguous = {}    # realpath -> sorted list of candidate names
         self.declared = {}     # realpath -> set of names (all, for reporting)
+        self.unsupported = []  # regex first server_names, which cannot key a block
 
     def site_for(self, path):
         """Site for a log file path, or None if unmapped or ambiguous."""
@@ -26,7 +27,9 @@ class SiteMap:
     def problems(self):
         return ["%s is written by several sites (%s); skipped"
                 % (path, ", ".join(names))
-                for path, names in sorted(self.ambiguous.items())]
+                for path, names in sorted(self.ambiguous.items())] + [
+            "server block with regex server_name %s cannot be blocked by path; "
+            "put a plain name first" % name for name in self.unsupported]
 
 
 def _access_logs(directives, prefix):
@@ -53,6 +56,9 @@ def from_nginx_dump(dump_text, prefix=None):
     for http, server in nginxconf.http_servers(tree):
         names = [a for d in nginxconf.find(server.block, "server_name") for a in d.args]
         if not names or names[0] in ("", "_"):
+            continue
+        if names[0].startswith("~"):
+            result.unsupported.append(names[0])
             continue
         logs = _access_logs(server.block, prefix)
         if logs == []:
