@@ -19,7 +19,7 @@ import gzip  # noqa: E402
 import shutil  # noqa: E402
 import time  # noqa: E402
 
-from defender import accesslog, cli, common, config, nginxconf, sites  # noqa: E402
+from defender import accesslog, errorlog, cli, common, config, nginxconf, sites  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
@@ -362,6 +362,39 @@ class TestAccessLog(unittest.TestCase):
         elapsed = time.time() - start
         print("\n1M lines: %.1fs" % elapsed)
         self.assertLess(elapsed, 10)
+
+
+class TestErrorLog(unittest.TestCase):
+    def test_fixture(self):
+        p = errorlog.ErrorLogParser(tz=datetime.timezone(datetime.timedelta(hours=9)))
+        recs = list(errorlog.parse_file(os.path.join(FIXTURES, "error.log"), p))
+        self.assertEqual([r.kind for r in recs], [
+            "upstream_timeout", "upstream_prematurely_closed", "upstream_connect_failed",
+            "no_live_upstreams", "client_closed", "limit_req", "other", "other", "other"])
+        r = recs[0]
+        self.assertEqual((r.level, r.pid, r.connection, r.client, r.server, r.host, r.method, r.path),
+                         ("error", 1234, 5678, "203.0.113.9", "blueprintcoffee.com",
+                          "www.blueprintcoffee.com", "GET", "/product/old-blend/"))
+        self.assertEqual(r.upstream, "fastcgi://unix:/run/php/php8.1-fpm.sock")
+        self.assertEqual(r.time.hour, 14)
+        self.assertEqual(recs[1].client, "2001:db8::7")
+        self.assertIsNone(recs[6].path)  # no request: field
+        self.assertEqual(recs[6].client, "198.51.100.5")
+        # FastCGI stderr with quotes, a fake client and a newline
+        self.assertEqual((recs[7].client, recs[7].path), ("198.51.100.6", "/f"))
+        self.assertIn("second line", recs[7].message)
+        self.assertTrue(recs[7].message.startswith("FastCGI sent in stderr"))
+        self.assertEqual(recs[8].connection, None)
+        self.assertEqual(p.skipped, 0)
+        self.assertEqual(p.parse("junk"), None)
+        self.assertEqual(p.skipped, 1)
+
+    def test_gzip(self):
+        d = tempfile.mkdtemp()
+        gz = os.path.join(d, "error.log.2.gz")
+        with open(os.path.join(FIXTURES, "error.log"), "rb") as src, gzip.open(gz, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        self.assertEqual(len(list(errorlog.parse_file(gz, errorlog.ErrorLogParser()))), 9)
 
 
 if __name__ == "__main__":
