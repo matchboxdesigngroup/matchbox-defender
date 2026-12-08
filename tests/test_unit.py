@@ -201,6 +201,7 @@ host_regex = ^(?P<host>[^_]+)_
             "[detect]\ncount_499 = always": "detect.count_499: must be one of",
             "[detect]\nignore_query = maybe": "not a boolean",
             "[logs]\nhost_from = guess": "logs.host_from",
+            "[logs]\nformat = $remote_addr $request": "logs.format: log format lacks",
             "[logs]\nhost_regex = ^(.+)$": "needs a (?P<host>...) group",
             "[guards]\nnever_block = wp-admin": "must be /glob or host:/glob",
             "[block]\nmax_paths = 0": "block.max_paths: must be at least 1",
@@ -342,6 +343,14 @@ class TestAccessLog(unittest.TestCase):
         self.assertIsNone(p.parse("nope"))
         self.assertIsNone(p.parse('1.2.3.4 - - [99/Foo/2026:00:00:00 +0000] "GET / HTTP/1.1" 404 0 "-" "-"'))
         self.assertEqual(p.skipped, 2)
+
+    def test_unescape_keeps_non_ascii(self):
+        self.assertEqual(accesslog.unescape_log("\u20ac \\x22a\\x22 \u00e9"), '\u20ac "a" \u00e9')
+        self.assertEqual(accesslog.unescape_log("\\xC3\\xA9"), "\u00e9")
+
+    def test_format_without_status_is_rejected(self):
+        with self.assertRaises(ValueError):
+            accesslog.AccessLogParser('$remote_addr "$request"')
 
     @unittest.skipUnless(os.environ.get("DEFENDER_BENCH"), "set DEFENDER_BENCH=1 to run")
     def test_benchmark_1m_lines(self):

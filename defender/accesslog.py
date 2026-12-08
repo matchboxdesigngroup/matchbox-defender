@@ -22,7 +22,7 @@ KNOWN_VARS = {
 VAR_RE = re.compile(r"\$(\w+)|\$\{(\w+)\}")
 MONTHS = {m: i for i, m in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
-HEX_ESCAPE = re.compile(r"\\x([0-9A-Fa-f]{2})")
+HEX_ESCAPE = re.compile(rb"\\x([0-9A-Fa-f]{2})")
 PERCENT = re.compile(rb"%([0-9A-Fa-f]{2})")
 
 
@@ -81,8 +81,9 @@ def unescape_log(value):
     """Undo nginx's `\\xHH` log escaping, returning a str (utf-8, surrogateescape)."""
     if "\\x" not in value:
         return value
-    raw = HEX_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), value)
-    return raw.encode("latin-1", "surrogateescape").decode("utf-8", "surrogateescape")
+    raw = HEX_ESCAPE.sub(lambda m: bytes((int(m.group(1), 16),)),
+                         value.encode("utf-8", "surrogateescape"))
+    return raw.decode("utf-8", "surrogateescape")
 
 
 def normalise_path(target):
@@ -190,6 +191,11 @@ class AccessLogParser:
 
     def __init__(self, fmt="combined", ignore_query=True):
         self.regex = compile_format(fmt)
+        missing = {"status", "request"} - set(self.regex.groupindex)
+        if not ({"time_local", "time_iso8601"} & set(self.regex.groupindex)):
+            missing.add("time_local or time_iso8601")
+        if missing:
+            raise ValueError("log format lacks %s" % ", ".join(sorted(missing)))
         self.ignore_query = ignore_query
         self.skipped = 0
         self.parsed = 0
