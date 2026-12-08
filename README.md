@@ -166,11 +166,12 @@ as nginx builds `$uri` (query dropped, `%XX` decoded once with `%2F` becoming
 
 ## How blocks reach nginx
 
-Three generated files, each rewritten whole (same split as nginx-blocklist):
+Four generated files, each rewritten whole (same split as nginx-blocklist):
 
 | File | Context | Contents |
 |------|---------|----------|
-| `/etc/nginx/conf.d/matchbox-defender.conf` | http | `map "$server_name$uri" $defender_block { default 0; include ...paths.conf; }` plus `map_hash_*` sizes |
+| `/etc/nginx/conf.d/matchbox-defender.conf` | http | `map "$server_name$uri" $defender_block { default 0; include ...paths.conf; }` |
+| `/etc/nginx/matchbox-defender-hash.conf` | top of http | `map_hash_bucket_size` and `map_hash_max_size` |
 | `/etc/nginx/matchbox-defender-paths.conf` | inside the map only | one `"host/path" 1;` line per block, sorted |
 | `/etc/nginx/snippets/matchbox-defender.conf` | server | `if ($defender_block) { return 404; }` |
 
@@ -195,8 +196,11 @@ Verified against nginx 1.24 by `tests/integration.sh`:
   bytes are refused. A fuzz test blocks 60 random-byte paths, `nginx -t`
   passes, and each matches literally.
 - **`map_hash_bucket_size`.** nginx's default (64) fails on keys longer than
-  about 50 bytes, so the wrapper sets `map_hash_bucket_size` (power of two that
-  fits the longest key) and `map_hash_max_size` before the map. 500 keys of
+  about 50 bytes, so defender sets `map_hash_bucket_size` (power of two that
+  fits the longest key) and `map_hash_max_size`. nginx fixes both at the first
+  `map` it parses, so any earlier map (a site's own `map $http_upgrade ...` in
+  nginx.conf, say) makes a later setting fail as "duplicate". setup therefore
+  includes the hash file at the very top of the http block. 500 keys of
   1,000-character paths need 2048 and apply cleanly. Keys over 2,000 bytes are
   refused. If the operator sets `map_hash_bucket_size` elsewhere, defender
   stops emitting it and refuses keys that would not fit.

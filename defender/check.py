@@ -129,7 +129,7 @@ def run_checks(args):
                 _check_access_log(cfg, path, lines, site_map, blocked_keys, add)
 
     need = nginxgen.bucket_size_for(state["blocks"])
-    external = apply.external_hash_settings(dump, map_conf)
+    external = apply.external_hash_settings(dump, {map_conf, env_path("HASH_CONF")})
     have = external.get("map_hash_bucket_size")
     if have is not None and have < need:
         add("fail", "hash", "map_hash_bucket_size %d (set outside defender) is below the %d the "

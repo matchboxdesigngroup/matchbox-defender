@@ -23,6 +23,8 @@ http {
     client_body_temp_path $D/cbt; proxy_temp_path $D/pt; fastcgi_temp_path $D/ft;
     uwsgi_temp_path $D/ut; scgi_temp_path $D/st;
     geo \$bad_client { default 0; 127.0.0.2/32 1; }
+    # A site map parsed before ours fixes nginx's map_hash_* sizes (as on staging).
+    map \$http_upgrade \$connection_upgrade { default upgrade; "" close; }
     include $D/sites-enabled/*;
 }
 CONF
@@ -50,6 +52,7 @@ ln -s ../sites-available/a "$D/sites-enabled/a"
 export MATCHBOX_DEFENDER_CONFIG="$D/defender.conf"
 export MATCHBOX_DEFENDER_MAP_CONF="$D/conf.d/matchbox-defender.conf"
 export MATCHBOX_DEFENDER_ENTRIES="$D/matchbox-defender-paths.conf"
+export MATCHBOX_DEFENDER_HASH_CONF="$D/matchbox-defender-hash.conf"
 export MATCHBOX_DEFENDER_SNIPPET="$D/snippets/matchbox-defender.conf"
 export MATCHBOX_DEFENDER_STATE_DIR="$D/state"
 export MATCHBOX_DEFENDER_NGINX_ARGS="-c $D/nginx.conf -p $D -e $D/error.log"
@@ -72,6 +75,11 @@ printf '\n-- setup --enforce --\n'
 for f in conf.d/matchbox-defender.conf matchbox-defender-paths.conf snippets/matchbox-defender.conf; do
     [ -f "$D/$f" ] && ok "created $f" || bad "created $f"
 done
+check "map_hash include added once" "$(grep -c "include $D/matchbox-defender-hash.conf;" "$D/nginx.conf")" "1"
+awk '/matchbox-defender-hash.conf;/{h=NR} /map \$http_upgrade/{m=NR} END{exit !(h && h < m)}' "$D/nginx.conf" \
+    && ok "map_hash include precedes the site map" || bad "map_hash include precedes the site map"
+grep -q map_hash "$D/conf.d/matchbox-defender.conf" && bad "wrapper leaves map_hash to the hash file" \
+    || ok "wrapper leaves map_hash to the hash file"
 check "conf.d include added once" "$(grep -c "include $D/conf.d/\*.conf;" "$D/nginx.conf")" "1"
 [ -L "$D/sites-enabled/a" ] && ok "sites-enabled symlink survives" || bad "sites-enabled symlink survives"
 check "both server blocks enforced" "$(grep -c "include $D/snippets/matchbox-defender.conf;" "$D/sites-available/a")" "2"
@@ -149,6 +157,7 @@ printf '# an unrelated conf.d file\n' > "$R/etc/conf.d/other.conf"
 (
     export MATCHBOX_DEFENDER_MAP_CONF="$R/etc/conf.d/matchbox-defender.conf"
     export MATCHBOX_DEFENDER_ENTRIES="$R/etc/matchbox-defender-paths.conf"
+    export MATCHBOX_DEFENDER_HASH_CONF="$R/etc/matchbox-defender-hash.conf"
     export MATCHBOX_DEFENDER_SNIPPET="$R/etc/snippets/matchbox-defender.conf"
     export MATCHBOX_DEFENDER_STATE_DIR="$R/state"
     export MATCHBOX_DEFENDER_NGINX_ARGS="-p $R/prefix -c $R/etc/nginx.conf"
