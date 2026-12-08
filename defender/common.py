@@ -1,0 +1,97 @@
+"""Shared plumbing: exit codes, errors, output, and overridable paths.
+
+Every filesystem path and the nginx binary can be overridden with a
+MATCHBOX_DEFENDER_* environment variable, so the test suite exercises the real
+code paths without root and without touching the system's nginx. Values are
+read at call time, not import time, so tests can set them per case.
+"""
+
+import json
+import os
+import shlex
+import sys
+
+EXIT_OK = 0
+EXIT_USAGE = 1
+EXIT_VALIDATION = 2
+EXIT_NOT_ROOT = 3
+EXIT_NO_NGINX = 4
+
+ENV_PREFIX = "MATCHBOX_DEFENDER_"
+
+# name -> default. Looked up as MATCHBOX_DEFENDER_<NAME>.
+PATH_DEFAULTS = {
+    "CONFIG": "/etc/matchbox-defender/defender.conf",
+    "NEVER_BLOCK": "/etc/matchbox-defender/never-block",
+    # http-context map wrapper, picked up by `include conf.d/*.conf;`.
+    "MAP_CONF": "/etc/nginx/conf.d/defender.conf",
+    # Generated map entries, included inside the map block (not in conf.d).
+    "ENTRIES": "/etc/nginx/defender_blocks.conf",
+    # server-context enforcement snippet.
+    "SNIPPET": "/etc/nginx/snippets/defender.conf",
+    "STATE_DIR": "/var/lib/matchbox-defender",
+    "LOG_DIR": "/var/log/nginx",
+    "EVENT_LOG": "/var/log/matchbox-defender/events.jsonl",
+    "NGINX_BIN": "nginx",
+}
+
+
+def env_path(name):
+    """Resolve a path or binary by name, honouring MATCHBOX_DEFENDER_<NAME>."""
+    return os.environ.get(ENV_PREFIX + name, PATH_DEFAULTS[name])
+
+
+def nginx_args():
+    """Extra arguments for every nginx invocation (tests pass -p/-c here)."""
+    return shlex.split(os.environ.get(ENV_PREFIX + "NGINX_ARGS", ""))
+
+
+def skip_root_check():
+    return os.environ.get(ENV_PREFIX + "SKIP_ROOT_CHECK", "") == "1"
+
+
+class ToolError(Exception):
+    """Fatal, user-facing error carrying an exit code."""
+
+    def __init__(self, message, exit_code=EXIT_USAGE, detail=None):
+        super().__init__(message)
+        self.message = message
+        self.exit_code = exit_code
+        self.detail = detail
+
+
+class Out:
+    """Human output unless --json; --quiet silences human output only."""
+
+    def __init__(self, json_mode=False, quiet=False, stream=None, err=None):
+        self.json_mode = json_mode
+        self.quiet = quiet
+        self.stream = stream or sys.stdout
+        self.err = err or sys.stderr
+
+    def say(self, text):
+        if not self.json_mode and not self.quiet:
+            print(text, file=self.stream)
+
+    def warn(self, text):
+        if not self.json_mode:
+            print(text, file=self.err)
+
+    def emit(self, payload):
+        if self.json_mode:
+            print(json.dumps(payload, indent=2, sort_keys=True), file=self.stream)
+
+    def error(self, exc, prog):
+        if self.json_mode:
+            payload = {"error": exc.message, "exit_code": exc.exit_code}
+            if exc.detail:
+                payload["detail"] = exc.detail
+            print(json.dumps(payload, indent=2, sort_keys=True), file=self.stream)
+            return
+        print("%s: %s" % (prog, exc.message), file=self.err)
+        for key, value in sorted((exc.detail or {}).items()):
+            if not value:
+                continue
+            if isinstance(value, (list, tuple)):
+                value = "; ".join(str(v) for v in value)
+            print("  %s: %s" % (key, value), file=self.err)
