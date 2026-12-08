@@ -36,9 +36,9 @@ def tail_lines(path, limit):
 
 def enforcement_coverage(dump_text, snippet):
     """-> (covered, uncovered) lists of `file:line` for every http server block."""
-    from defender.setup import http_server_blocks, include_patterns, nginx_prefix, stream_config_files
+    from defender.setup import conf_prefix, http_server_blocks, include_patterns, stream_config_files
     files = split_dump(dump_text)
-    prefix = nginx_prefix()
+    prefix = conf_prefix(dump_text)
     streams = stream_config_files(dump_text, prefix)
     enforcing_files = {p for p, t in files if apply.ENFORCE_RE.search(t)}
     covered, uncovered = [], []

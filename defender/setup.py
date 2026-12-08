@@ -91,6 +91,22 @@ def main_config_path(dump_text):
     return m.group(1) if m else os.path.join(nginx_prefix(), "nginx.conf")
 
 
+def conf_prefix(dump_text):
+    """Directory nginx resolves relative `include` paths against: the main
+    config file's directory (nginx's conf_prefix), NOT the `--prefix` from
+    `nginx -V`. On Ubuntu those differ (/etc/nginx vs /usr/share/nginx), and
+    mixing them up made `include conf.d/*.conf;` look like it covered nothing."""
+    return os.path.dirname(main_config_path(dump_text))
+
+
+def dir_already_read(dump_text, directory):
+    """Does nginx already read some file in `directory` (e.g. conf.d)? Then an
+    include for it exists in some spelling, and adding another would make nginx
+    parse every file there twice."""
+    directory = os.path.normpath(directory)
+    return any(os.path.dirname(os.path.normpath(p)) == directory for p, _ in split_dump(dump_text))
+
+
 def include_patterns(text, prefix):
     for m in INCLUDE_RE.finditer(re.sub(r"#[^\n]*", "", text or "")):
         pattern = m.group(1).strip().strip("\"'")
@@ -149,7 +165,7 @@ def cmd_setup(args, out):
         raise ToolError("cannot read the running configuration (nginx -T exited %d); refusing "
                         "to edit nginx.conf blind" % code, EXIT_NO_NGINX,
                         {"nginx_T": (dump + err).strip()[-2000:]})
-    prefix = nginx_prefix()
+    prefix = conf_prefix(dump)
     state = apply.load_state()
     blocks = state["blocks"]
     external = apply.external_hash_settings(dump, map_conf)
@@ -171,7 +187,8 @@ def cmd_setup(args, out):
         notes.setdefault(path, []).append(note)
 
     main_conf = main_config_path(dump)
-    if not (apply.config_was_read(dump, map_conf) or include_covers(dump, map_conf, prefix)):
+    if not (apply.config_was_read(dump, map_conf) or include_covers(dump, map_conf, prefix)
+            or dir_already_read(dump, os.path.dirname(map_conf))):
         original = staged(main_conf)
         if original is None:
             raise ToolError("cannot read %s" % main_conf, EXIT_USAGE)
