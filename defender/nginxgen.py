@@ -83,7 +83,11 @@ def render_wrapper(entries_path, keys, emit_hash_settings=True):
     return "".join(lines)
 
 
-def render_hash(keys):
+def render_hash(keys, emit=True):
+    """The hash-size file. emit=False leaves it empty (the operator sets the
+    sizes elsewhere; ours would then be a duplicate)."""
+    if not emit:
+        return HEADER
     return (HEADER + "map_hash_bucket_size %d;\nmap_hash_max_size %d;\n"
             % (bucket_size_for(keys), max_size_for(keys)))
 

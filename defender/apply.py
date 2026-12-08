@@ -236,10 +236,11 @@ def hash_plan(dump_text, blocks):
     Without that include (an older setup) they stay in the wrapper, which only
     works when no other map is parsed first."""
     external = external_hash_settings(dump_text, {env_path("MAP_CONF"), env_path("HASH_CONF")})
+    if config_was_read(dump_text, env_path("HASH_CONF")):
+        # Empty when the operator sets them: ours would be a duplicate.
+        return external, nginxgen.render_hash(blocks, emit=not external), False
     if external:
         return external, None, False
-    if config_was_read(dump_text, env_path("HASH_CONF")):
-        return external, nginxgen.render_hash(blocks), False
     return external, None, True
 
 

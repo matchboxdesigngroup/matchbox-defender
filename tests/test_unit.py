@@ -448,6 +448,9 @@ class TestNginxGen(unittest.TestCase):
             other = head.replace("http {}", "http { map_hash_bucket_size '512'; }")
             self.assertEqual(apply.hash_plan(other, blocks),
                              ({"map_hash_bucket_size": 512}, None, False))
+            both = wired.replace("http {}", "http { map_hash_bucket_size 512; }")
+            self.assertEqual(apply.hash_plan(both, blocks),
+                             ({"map_hash_bucket_size": 512}, nginxgen.HEADER, False))
 
     def test_external_hash_settings(self):
         dump = ("# configuration file /etc/nginx/nginx.conf:\nhttp { map_hash_bucket_size 256; "

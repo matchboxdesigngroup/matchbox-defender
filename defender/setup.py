@@ -188,8 +188,9 @@ def cmd_setup(args, out):
         map_conf: nginxgen.render_wrapper(entries, blocks, emit_hash_settings=False),
         snippet: nginxgen.render_snippet(cfg.response),
     }
-    if not external:
-        generated[hash_conf] = nginxgen.render_hash(blocks)
+    if not external or apply.config_was_read(dump, hash_conf):
+        # Emptied, not left stale, once the operator sets the sizes themselves.
+        generated[hash_conf] = nginxgen.render_hash(blocks, emit=not external)
     planned = {p: t for p, t in generated.items()
                if apply.read_text(p) is None or not nginxgen.same_config(apply.read_text(p), t)}
 
