@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Integration test for `setup --enforce` on a Debian-style layout, alongside
+# nginx-blocklist. Called by tests/integration.sh.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PORT="${PORT2:-18191}"; PORT_B="${PORT2B:-18192}"
+D="$(mktemp -d "${TMPDIR:-/tmp}/defender-it-setup.XXXXXX")"; chmod 755 "$D"
+pass=0; fail=0
+ok()   { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
+bad()  { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '       %s\n' "$2"; }
+check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
+NGINX=(nginx -c "$D/nginx.conf" -p "$D" -e "$D/error.log")
+cleanup() { "${NGINX[@]}" -s quit 2>/dev/null; sleep 0.3; rm -rf "$D"; }
+trap cleanup EXIT
+
+mkdir -p "$D/conf.d" "$D/snippets" "$D/state" "$D/sites-available" "$D/sites-enabled"
+cat > "$D/nginx.conf" <<CONF
+pid $D/nginx.pid;
+error_log $D/error.log info;
+events { worker_connections 64; }
+http {
+    access_log $D/access.log;
+    client_body_temp_path $D/cbt; proxy_temp_path $D/pt; fastcgi_temp_path $D/ft;
+    uwsgi_temp_path $D/ut; scgi_temp_path $D/st;
+    geo \$bad_client { default 0; 127.0.0.2/32 1; }
+    include $D/sites-enabled/*;
+}
+CONF
+printf 'if ($bad_client) { return 444; }\n' > "$D/snippets/blocklist.conf"
+cat > "$D/sites-available/a" <<CONF
+server {
+    listen 127.0.0.1:$PORT;
+    listen 127.0.0.2:$PORT;
+    server_name a.test www.a.test;
+    include $D/snippets/blocklist.conf;
+    location / { return 200 "a\n"; }
+}
+server {
+    listen 127.0.0.1:$PORT_B;
+    server_name a.test;
+    location / { return 200 "a-alt\n"; }
+}
+CONF
+cat > "$D/sites-available/b" <<CONF
+server { listen 127.0.0.1:$PORT; server_name b.test; location / { return 200 "b\n"; } }
+CONF
+ln -s ../sites-available/a "$D/sites-enabled/a"
+
+export MATCHBOX_DEFENDER_CONFIG="$D/defender.conf"
+export MATCHBOX_DEFENDER_MAP_CONF="$D/conf.d/matchbox-defender.conf"
+export MATCHBOX_DEFENDER_ENTRIES="$D/matchbox-defender-paths.conf"
+export MATCHBOX_DEFENDER_SNIPPET="$D/snippets/matchbox-defender.conf"
+export MATCHBOX_DEFENDER_STATE_DIR="$D/state"
+export MATCHBOX_DEFENDER_NGINX_ARGS="-c $D/nginx.conf -p $D -e $D/error.log"
+export MATCHBOX_DEFENDER_SKIP_ROOT_CHECK=1
+printf '[block]\nreload_interval = 1s\n' > "$D/defender.conf"
+TOOL="$ROOT/bin/matchbox-defender"
+helper() { python3 "$ROOT/tests/it_helper.py" "$@"; local rc=$?; sleep 0.5; return $rc; }
+# code PATH HOST [SOURCE_IP] [PORT]
+code() { curl -s -m 3 -o /dev/null -w '%{http_code}' ${3:+--interface $3} -H "Host: $2" "http://${3:-127.0.0.1}:${4:-$PORT}$1"; }
+reload() { "${NGINX[@]}" -s reload; sleep 0.5; }
+
+"${NGINX[@]}" || { echo "could not start nginx"; exit 1; }
+sleep 0.5
+
+printf '\n-- setup --enforce --\n'
+"$TOOL" --quiet setup --enforce --dry-run >/dev/null; check "dry run exits 0" "$?" "0"
+[ -f "$D/conf.d/matchbox-defender.conf" ] && bad "dry run wrote nothing" || ok "dry run wrote nothing"
+"$TOOL" --quiet setup --enforce; check "setup exits 0" "$?" "0"
+for f in conf.d/matchbox-defender.conf matchbox-defender-paths.conf snippets/matchbox-defender.conf; do
+    [ -f "$D/$f" ] && ok "created $f" || bad "created $f"
+done
+check "conf.d include added once" "$(grep -c "include $D/conf.d/\*.conf;" "$D/nginx.conf")" "1"
+[ -L "$D/sites-enabled/a" ] && ok "sites-enabled symlink survives" || bad "sites-enabled symlink survives"
+check "both server blocks enforced" "$(grep -c "include $D/snippets/matchbox-defender.conf;" "$D/sites-available/a")" "2"
+awk '/blocklist.conf;/{b=NR} /matchbox-defender.conf;/{if(!d)d=NR} END{exit !(b && d > b)}' "$D/sites-available/a" \
+    && ok "defender include follows nginx-blocklist's" || bad "defender include follows nginx-blocklist's"
+out=$("$TOOL" setup --enforce 2>&1); check "second run is a no-op" "$(echo "$out" | grep -c 'nothing to do')" "1"
+"${NGINX[@]}" -t >/dev/null 2>&1 && ok "nginx -t passes" || bad "nginx -t passes"
+reload
+
+printf '\n-- enforcement --\n'
+helper block a.test /gone; check "block exits 0" "$?" "0"
+check "blocked on a (first server block)" "$(code /gone www.a.test)" "404"
+check "blocked on a (second server block)" "$(code /gone a.test "" "$PORT_B")" "404"
+check "other path served" "$(code /fine a.test)" "200"
+check "nginx-blocklist still answers 444 first" "$(code /gone a.test 127.0.0.2)" "000"
+
+printf '\n-- site enabled later --\n'
+ln -s ../sites-available/b "$D/sites-enabled/b"; reload
+helper block b.test /gone; check "block on b exits 0" "$?" "0"
+check "new site uncovered before setup" "$(code /gone b.test)" "200"
+"$TOOL" --quiet setup --enforce --only "$D/sites-enabled/*"; check "re-run setup exits 0" "$?" "0"
+[ -L "$D/sites-enabled/b" ] && ok "new symlink survives" || bad "new symlink survives"
+reload
+check "new site covered after setup" "$(code /gone b.test)" "404"
+
+printf '\nsetup: %d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

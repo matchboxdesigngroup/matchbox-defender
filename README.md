@@ -121,6 +121,27 @@ Verified against nginx 1.24 by `tests/integration.sh`:
   `/shop/vst-baskets/`, and query strings are ignored.
 - A missing paths file is `[emerg]`, so flushing empties it and never removes it.
 
+## Setup
+
+```sh
+sudo matchbox-defender setup --enforce --dry-run   # preview
+sudo matchbox-defender setup --enforce
+```
+
+`setup` creates the three generated files (empty block list) and adds
+`include /etc/nginx/conf.d/*.conf;` to nginx.conf unless an include already
+covers it in any spelling (`conf.d/*.conf`, `/etc/nginx/conf.d/*`, ...), so
+conf.d is never parsed twice. `--enforce` also adds
+`include /etc/nginx/snippets/matchbox-defender.conf;` to every http `server`
+block in every file the running nginx reads (from `nginx -T`): idempotent,
+following symlinks so `sites-enabled` links survive, keeping mode and
+ownership, skipping `stream` servers. Where a block already includes
+nginx-blocklist's snippet, defender's include goes right after it, so a
+blocked client still gets 444 first. `--only GLOB` (repeatable) narrows the
+files edited. Every edit is backed up, `nginx -t`-validated and rolled back on
+failure; nginx is not reloaded. **A site enabled later is unprotected until
+`setup --enforce` is run again** (`check` reports uncovered server blocks).
+
 ## Global flags
 
 `--dry-run`, `--quiet`, `--json`, `--force`, `--config PATH`. Accepted before

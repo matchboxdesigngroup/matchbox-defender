@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from defender import __version__, apply, config
+from defender import __version__, apply, config, setup
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -66,6 +66,12 @@ def build_parser():
         p = sub.add_parser(name, help=help_text, description=help_text)
         add_global_flags(p, suppress=True)
         parsers[name] = p
+    parsers["setup"].add_argument("--enforce", action="store_true",
+                                  help="also add the snippet include to every http server "
+                                       "block of every config file nginx reads")
+    parsers["setup"].add_argument("--only", action="append", metavar="GLOB",
+                                  help="with --enforce, only edit files matching this glob "
+                                       "(repeatable)")
     parsers["config"].add_argument("action", choices=("show", "check"),
                                    help="show the effective config, or validate it")
     return parser, parsers
@@ -80,6 +86,7 @@ def not_implemented(name):
 COMMANDS = {name: not_implemented(name) for name, _ in SUBCOMMANDS}
 COMMANDS["config"] = config.cmd_config
 COMMANDS["apply"] = apply.cmd_apply
+COMMANDS["setup"] = setup.cmd_setup
 
 
 def main(argv=None):

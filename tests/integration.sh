@@ -155,4 +155,5 @@ helper block site.test /new-path 2>/dev/null; check "no enforcement exits 4" "$?
 grep -q new-path "$D/matchbox-defender-paths.conf" && bad "nothing changed" || ok "nothing changed"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ]
+"$ROOT/tests/it_setup.sh"; setup_rc=$?
+[ "$fail" -eq 0 ] && [ "$setup_rc" -eq 0 ]
