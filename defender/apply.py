@@ -266,8 +266,8 @@ def validate_standalone(wrapper_text, entries_text, snippet_text):
             "  fastcgi_temp_path {d}; uwsgi_temp_path {d}; scgi_temp_path {d};\n"
             "  include {w};\n  server {{ server_name defender.invalid; include {s}; }}\n}}\n"
         ).format(d=d, w=wrapper, s=snippet), follow=False)
-        code, out, err = run([env_path("NGINX_BIN"), "-t", "-p", d, "-c", main,
-                              "-e", os.path.join(d, "error.log")])
+        # No `-e`: it only exists from nginx 1.19.5 (Ubuntu 22.04 ships 1.18).
+        code, out, err = run([env_path("NGINX_BIN"), "-t", "-p", d, "-c", main])
         return code, (out + err).strip()
     finally:
         shutil.rmtree(d, ignore_errors=True)

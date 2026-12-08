@@ -9,7 +9,7 @@ cp -r /src /tmp/defender && cd /tmp/defender
 ./install.sh
 nginx                                    # Ubuntu's stock config and default site
 matchbox-defender --version
-matchbox-defender setup --enforce --dry-run >/dev/null
+matchbox-defender setup --enforce --dry-run | tail -3
 matchbox-defender setup --enforce
 nginx -t && nginx -s reload && sleep 1
 before=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/index.nginx-debian.html)
