@@ -228,6 +228,12 @@ def parse_config(text, source="<config>"):
         errors.append("logs.host_regex: %s" % exc)
     if not logs["format"]:
         errors.append("logs.format: must not be empty")
+    else:
+        from defender.accesslog import AccessLogParser
+        try:
+            AccessLogParser(logs["format"])
+        except (ValueError, re.error) as exc:
+            errors.append("logs.format: %s" % exc)
 
     cfg = dict(
         statuses=tuple(statuses),

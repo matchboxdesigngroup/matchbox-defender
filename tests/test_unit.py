@@ -14,7 +14,14 @@ sys.path.insert(0, ROOT)
 
 import tempfile  # noqa: E402
 
-from defender import cli, common, config, nginxconf, sites  # noqa: E402
+import datetime  # noqa: E402
+import gzip  # noqa: E402
+import shutil  # noqa: E402
+import time  # noqa: E402
+
+from defender import accesslog, cli, common, config, nginxconf, sites  # noqa: E402
+
+FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
 
 def run_cli(*argv):
@@ -194,6 +201,7 @@ host_regex = ^(?P<host>[^_]+)_
             "[detect]\ncount_499 = always": "detect.count_499: must be one of",
             "[detect]\nignore_query = maybe": "not a boolean",
             "[logs]\nhost_from = guess": "logs.host_from",
+            "[logs]\nformat = $remote_addr $request": "logs.format: log format lacks",
             "[logs]\nhost_regex = ^(.+)$": "needs a (?P<host>...) group",
             "[guards]\nnever_block = wp-admin": "must be /glob or host:/glob",
             "[block]\nmax_paths = 0": "block.max_paths: must be at least 1",
@@ -270,6 +278,90 @@ class TestSiteAttribution(unittest.TestCase):
         self.assertEqual(m.site_for("/l/shop.com-access.log"), "shop.com")
         self.assertEqual(m.site_for("/l/blog.org.access.log"), "blog.org")
         self.assertIsNone(m.site_for("/l/x.log"))
+
+
+class TestNormalisePath(unittest.TestCase):
+    # (target, $uri) pairs; every pair was checked against nginx 1.24.
+    CASES = [
+        ("/a//b", "/a/b"), ("/a/./b/../c", "/a/c"), ("/c%2Fd", "/c/d"),
+        ("/x%2e%2e/y", "/x../y"), ("/a%252F", "/a%2F"), ("/%7Euser/", "/~user/"),
+        ("/a/b/..", "/a/"), ("/a/.", "/a/"), ("/q?x=1#f", "/q"),
+        ("/..%2F..%2Fetc", None), ("/sp%20ace", "/sp ace"), ("/a+b", "/a+b"),
+        ("/a/%2e/b", "/a/b"), ("/caf%C3%A9", "/caf\u00e9"),
+        ("http://h.example:8080/p?q", "/p"), ("https://h.example", "/"),
+        ("*", None), ("", None), ("/plain/path", "/plain/path"),
+    ]
+
+    def test_rules(self):
+        for target, uri in self.CASES:
+            with self.subTest(target=target):
+                self.assertEqual(accesslog.normalise_path(target), uri)
+
+    def test_normalise_host(self):
+        self.assertEqual(accesslog.normalise_host("Shop.COM:443"), "shop.com")
+        self.assertEqual(accesslog.normalise_host("[2001:db8::1]:80"), "[2001:db8::1]")
+        self.assertIsNone(accesslog.normalise_host("-"))
+
+
+class TestAccessLog(unittest.TestCase):
+    def test_combined_fixture(self):
+        parser = accesslog.AccessLogParser()
+        recs = list(accesslog.parse_file(os.path.join(FIXTURES, "combined.log"), parser, "Blue.com"))
+        self.assertEqual(parser.skipped, 1)  # the garbage line
+        self.assertEqual(len(recs), 7)
+        r = recs[0]
+        self.assertEqual((r.client, r.host, r.method, r.path, r.status),
+                         ("203.0.113.9", "blue.com", "GET", "/product/old-blend", 404))
+        self.assertEqual(r.raw_target, "/product/old-blend?utm=x")
+        self.assertEqual(r.time, datetime.datetime(2026, 12, 8, 5, 12, 3, tzinfo=datetime.timezone.utc))
+        self.assertEqual(r.user_agent, "Mozilla/5.0")
+        self.assertEqual((recs[1].client, recs[1].status), ("2001:db8::7", 410))
+        for junk in recs[2:5]:  # "-", TLS bytes, empty request
+            self.assertEqual((junk.method, junk.path, junk.status), (None, None, 400))
+        self.assertEqual(recs[5].path, "/abs/path")
+        self.assertEqual(recs[5].user_agent, 'Agent "quoted"')
+
+    def test_gzip(self):
+        d = tempfile.mkdtemp()
+        gz = os.path.join(d, "access.log.2.gz")
+        with open(os.path.join(FIXTURES, "combined.log"), "rb") as src, gzip.open(gz, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        self.assertEqual(len(list(accesslog.parse_file(gz, accesslog.AccessLogParser()))), 7)
+
+    def test_custom_format_with_host(self):
+        fmt = ('$remote_addr - $remote_user [$time_iso8601] $host "$request" $status '
+               '$body_bytes_sent $request_time "$http_user_agent" "$http_x_forwarded_for" $upstream_response_time $foo')
+        p = accesslog.AccessLogParser(fmt)
+        r = p.parse('10.0.0.1 - - [2026-12-08T14:12:03+09:00] WWW.Shop.com:443 "GET /x HTTP/1.1" 404 0 0.002 '
+                    '"ua" "1.2.3.4, 5.6.7.8" 0.001 bar\n', host="ignored.com")
+        self.assertIsNotNone(r)
+        self.assertEqual((r.host, r.path, r.status), ("www.shop.com", "/x", 404))
+        self.assertEqual(r.time.utcoffset(), datetime.timedelta(hours=9))
+
+    def test_unmatched_and_bad_time_are_skipped(self):
+        p = accesslog.AccessLogParser()
+        self.assertIsNone(p.parse("nope"))
+        self.assertIsNone(p.parse('1.2.3.4 - - [99/Foo/2026:00:00:00 +0000] "GET / HTTP/1.1" 404 0 "-" "-"'))
+        self.assertEqual(p.skipped, 2)
+
+    def test_unescape_keeps_non_ascii(self):
+        self.assertEqual(accesslog.unescape_log("\u20ac \\x22a\\x22 \u00e9"), '\u20ac "a" \u00e9')
+        self.assertEqual(accesslog.unescape_log("\\xC3\\xA9"), "\u00e9")
+
+    def test_format_without_status_is_rejected(self):
+        with self.assertRaises(ValueError):
+            accesslog.AccessLogParser('$remote_addr "$request"')
+
+    @unittest.skipUnless(os.environ.get("DEFENDER_BENCH"), "set DEFENDER_BENCH=1 to run")
+    def test_benchmark_1m_lines(self):
+        line = '203.0.113.9 - - [08/Dec/2026:14:12:03 +0900] "GET /shop/a?x=1 HTTP/1.1" 404 162 "-" "Mozilla/5.0"'
+        p = accesslog.AccessLogParser()
+        start = time.time()
+        for _ in range(1000000):
+            p.parse(line)
+        elapsed = time.time() - start
+        print("\n1M lines: %.1fs" % elapsed)
+        self.assertLess(elapsed, 10)
 
 
 if __name__ == "__main__":
