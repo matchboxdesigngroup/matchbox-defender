@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Launcher for matchbox-defender.
+
+Finds the `defender` package next to this script (a checkout, or
+`/usr/local/lib/matchbox-defender` after install) and runs the CLI.
+"""
+
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for candidate in (os.path.dirname(HERE), "/usr/local/lib/matchbox-defender"):
+    if os.path.isdir(os.path.join(candidate, "defender")):
+        sys.path.insert(0, candidate)
+        break
+
+from defender.cli import main  # noqa: E402
+
+sys.exit(main())
