@@ -18,7 +18,7 @@ from defender.common import EXIT_USAGE, ToolError, env_path, human_duration, par
 DEFAULTS = {
     "detect": {
         "statuses": "404 410",
-        "threshold": "5",
+        "threshold": "2",
         "window": "60s",
         "min_clients": "1",
         "ignore_query": "true",
@@ -38,8 +38,8 @@ DEFAULTS = {
                        "/robots.txt /favicon.ico /.well-known/*",
     },
     "logs": {
-        "access": "/var/log/nginx/*access.log",
-        "error": "/var/log/nginx/*error.log",
+        "access": "/var/log/spinupwp/*/access.log /var/log/nginx/*access.log",
+        "error": "/var/log/spinupwp/*/error.log /var/log/nginx/*error.log",
         "format": "combined",
         "host_from": "nginx",
         "host_regex": r"^(?P<host>.+?)[.-]access\.log$",
@@ -69,7 +69,7 @@ class NeverBlock:
 @dataclass(frozen=True)
 class Config:
     statuses: tuple = (404, 410)
-    threshold: int = 5
+    threshold: int = 2
     window: int = 60
     min_clients: int = 1
     ignore_query: bool = True

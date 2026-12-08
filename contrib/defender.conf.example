@@ -4,7 +4,7 @@
 
 [detect]
 statuses = 404 410        ; codes that count toward a path's total (499 is handled by count_499)
-threshold = 5             ; this many qualifying responses...
+threshold = 2             ; this many qualifying responses...
 window = 60s              ; ...inside this sliding window triggers a block
 min_clients = 1           ; distinct client IPs required
 ignore_query = true
@@ -23,8 +23,8 @@ state_change_after = 5
 never_block = / /wp-admin/* /wp-login.php /wp-json/* /xmlrpc.php /robots.txt /favicon.ico /.well-known/*
 
 [logs]
-access = /var/log/nginx/*access.log
-error = /var/log/nginx/*error.log
+access = /var/log/spinupwp/*/access.log /var/log/nginx/*access.log
+error = /var/log/spinupwp/*/error.log /var/log/nginx/*error.log
 format = combined
 host_from = nginx         ; nginx | filename | $variable
 host_regex = ^(?P<host>.+?)[.-]access\.log$
