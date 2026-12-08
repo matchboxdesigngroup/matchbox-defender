@@ -99,6 +99,25 @@ check "repeat run is byte-identical" "$(grep -v generated: "$D/matchbox-defender
 helper unblock site.test /product/gone; check "unblock exits 0" "$?" "0"
 check "unblocked path reaches upstream again" "$(code /product/gone)" "200"
 
+printf '\n-- manual commands --\n'
+T="$ROOT/bin/matchbox-defender"
+h0=$(hits)
+"$T" --quiet block site.test /manual/gone --reason "test"; check "cli block exits 0" "$?" "0"; sleep 0.5
+check "cli-blocked path gets configured status" "$(code /manual/gone)" "410"
+check "cli-blocked request never hit upstream" "$(hits)" "$h0"
+"$T" --json list | grep -q '"source": "manual"' && ok "list shows manual source" || bad "list shows manual source"
+"$T" test site.test/manual/gone | grep -q BLOCKED && ok "test reports the block" || bad "test reports the block"
+"$T" --quiet unblock site.test /manual/gone --pin; check "cli unblock exits 0" "$?" "0"; sleep 0.5
+check "unblocked path reaches upstream" "$(code /manual/gone)" "200"
+"$T" test site.test/manual/gone | grep -q pinned && ok "unblocked path is pinned" || bad "unblocked path is pinned"
+"$T" --quiet block site.test /short-lived --ttl 1s; sleep 2
+"$T" --quiet prune; check "prune exits 0" "$?" "0"; sleep 0.5
+grep -q short-lived "$D/matchbox-defender-paths.conf" && bad "expired entry pruned" || ok "expired entry pruned"
+check "pruned path reaches upstream" "$(code /short-lived)" "200"
+"$T" --json status | grep -q '"enforcement_present": true' && ok "status sees enforcement" || bad "status sees enforcement"
+"$T" --quiet flush --yes; check "flush exits 0" "$?" "0"
+"${NGINX[@]}" -t >/dev/null 2>&1 && ok "nginx -t passes after flush" || bad "nginx -t passes after flush"
+
 printf '\n-- hostile keys (fuzz) --\n'
 python3 - "$D/fuzz.txt" "$D/fuzz-urls.txt" <<'PY'
 import random, sys

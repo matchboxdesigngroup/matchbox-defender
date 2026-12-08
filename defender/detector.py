@@ -32,7 +32,7 @@ class Suppressed:
     host: str
     path: str
     at: float
-    reason: str          # never_block | recent_success | circuit_breaker | max_paths
+    reason: str          # never_block | pinned | recent_success | circuit_breaker | max_paths
     hits: int
     clients: int
     kind: str = "suppressed"
@@ -76,6 +76,7 @@ class Detector:
         self.tracks = OrderedDict()     # key -> _Track, LRU order
         self.success = OrderedDict()    # key -> _Success, LRU order
         self.blocked = {}               # key -> expiry ts (None = permanent)
+        self.pinned = {}                # key -> expiry ts: unblocked by hand, leave alone
         self.recent_decisions = deque() # decision timestamps, for the breaker
         self.evictions = 0
         self.records = 0
@@ -209,6 +210,9 @@ class Detector:
         cfg = self.cfg
         if cfg.is_never_block(key[0], key[1]):
             return "never_block"
+        pin = self.pinned.get(key)
+        if pin is not None and pin > ts:
+            return "pinned"
         s = self.success.get(key)
         if s is not None and ts - s.last <= cfg.recent_success_window \
                 and s.run < cfg.state_change_after:

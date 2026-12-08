@@ -142,6 +142,21 @@ files edited. Every edit is backed up, `nginx -t`-validated and rolled back on
 failure; nginx is not reloaded. **A site enabled later is unprotected until
 `setup --enforce` is run again** (`check` reports uncovered server blocks).
 
+## Manual commands
+
+| Command | What it does |
+|---------|--------------|
+| `block HOST PATH... [--ttl 6h] [--reason TEXT]` | block by hand; paths are normalised like `$uri`; `never_block` matches are refused unless `--force` |
+| `unblock HOST PATH... [--pin]` (`rm`, `remove`) | remove blocks; `--pin` keeps the detector off those paths for `block.duration` |
+| `list [--host H]` (`ls`) | host, path, added, expiry, hits, clients, source (`auto`/`manual`), reason |
+| `test URL` / `test HOST PATH` | is it blocked, by which entry, and would the detector block it (guards) |
+| `prune` | drop expired entries, one reload |
+| `flush --yes` | remove every block (empties the paths file, never deletes it) |
+| `status` | counts per site, next expiry, last reload, pending reload, drift between state and file, whether nginx reads the files, watch heartbeat |
+
+`HOST` is the site's first `server_name`. A `*` host is rejected: an entry
+without a host would block that path on every site, including real pages.
+
 ## Global flags
 
 `--dry-run`, `--quiet`, `--json`, `--force`, `--config PATH`. Accepted before

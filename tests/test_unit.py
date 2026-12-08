@@ -484,5 +484,95 @@ class TestSetup(unittest.TestCase):
         self.assertIsNone(setup.find_http_insert_point("events {}"))
 
 
+class TestManual(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.env = {"MATCHBOX_DEFENDER_STATE_DIR": self.d,
+                    "MATCHBOX_DEFENDER_CONFIG": os.path.join(self.d, "none.conf"),
+                    "MATCHBOX_DEFENDER_ENTRIES": os.path.join(self.d, "paths.conf"),
+                    "MATCHBOX_DEFENDER_NGINX_BIN": "/nonexistent/nginx"}
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        for k in self.env:
+            os.environ.pop(k, None)
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def seed(self, blocks, **extra):
+        state = apply.default_state()
+        state["blocks"] = blocks
+        state.update(extra)
+        apply.save_state(state)
+
+    def test_aliases_parse(self):
+        parser, _ = cli.build_parser()
+        for alias in ("rm", "remove", "unblock"):
+            args = parser.parse_args([alias, "s.com", "/a", "/b", "--pin"])
+            self.assertEqual((args.host, args.path, args.pin), ("s.com", ["/a", "/b"], True))
+            self.assertIs(cli.COMMANDS[args.command], cli.COMMANDS["unblock"])
+
+    def test_block_refusals(self):
+        code, _, err = run_cli("block", "*", "/x")
+        self.assertEqual(code, 1)
+        self.assertIn("per site", err)
+        code, out, _ = run_cli("--json", "block", "s.com", "/wp-login.php")
+        self.assertEqual(code, 1)
+        self.assertIn("never_block", json.loads(out)["error"])
+        self.assertEqual(run_cli("block", "s.com", "/x", "--ttl", "soon")[0], 1)
+        # nginx missing is exit 4, after argument checks pass
+        self.assertEqual(run_cli("block", "s.com", "/x")[0], 4)
+
+    def test_flush_needs_yes(self):
+        code, _, err = run_cli("flush")
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", err)
+
+    def test_list_and_filter(self):
+        self.seed({"a.com/x": {"host": "a.com", "path": "/x", "added": "2026-12-08T00:00:00Z",
+                               "expires": "2000-01-01T00:00:00Z", "hits": 9, "clients": 7,
+                               "source": "auto"},
+                   "b.com/y": {"host": "b.com", "path": "/y", "added": "2026-12-08T00:00:00Z",
+                               "expires": None, "source": "manual", "reason": "ops"}})
+        code, out, _ = run_cli("list")
+        self.assertEqual(code, 0)
+        self.assertIn("(expired)", out)
+        self.assertIn("never", out)
+        code, out, _ = run_cli("--json", "ls", "--host", "B.com")
+        rows = json.loads(out)["blocks"]
+        self.assertEqual([(r["path"], r["source"], r["reason"]) for r in rows], [("/y", "manual", "ops")])
+        self.assertIn("No paths blocked", run_cli("list", "--host", "c.com")[1])
+
+    def test_test_command(self):
+        far = "2999-01-01T00:00:00Z"
+        self.seed({"a.com/gone": {"host": "a.com", "path": "/gone", "expires": far, "source": "auto"}},
+                  pins={"a.com/pinned": far})
+        for argv in (["https://A.com/x/../gone?q=1"], ["a.com/gone"], ["a.com", "gone"]):
+            res = json.loads(run_cli("--json", "test", *argv)[1])
+            self.assertTrue(res["blocked"], argv)
+            self.assertTrue(res["detector_would_block"])
+        res = json.loads(run_cli("--json", "test", "a.com/wp-admin/x")[1])
+        self.assertFalse(res["blocked"])
+        self.assertIn("never_block", res["guards"][0])
+        res = json.loads(run_cli("--json", "test", "a.com/pinned")[1])
+        self.assertIn("pinned", res["guards"][0])
+        self.assertIn("not blocked", run_cli("test", "a.com/other")[1])
+
+    def test_status_reports_drift_and_heartbeat(self):
+        self.seed({"a.com/x": {"host": "a.com", "path": "/x", "expires": "2999-01-01T00:00:00Z"}},
+                  pending_reload=True)
+        with open(self.env["MATCHBOX_DEFENDER_ENTRIES"], "w") as fh:
+            fh.write(nginxgen.render_entries({"a.com/y": {}}, "now"))
+        res = json.loads(run_cli("--json", "status")[1])
+        self.assertEqual(res["per_host"], {"a.com": 1})
+        self.assertEqual(res["drift"], {"only_in_state": ["a.com/x"], "only_in_file": ["a.com/y"]})
+        self.assertTrue(res["pending_reload"])
+        self.assertIsNone(res["watch_heartbeat"])
+        open(os.path.join(self.d, "watch.heartbeat"), "w").close()
+        code, out, _ = run_cli("status")
+        self.assertEqual(code, 0)
+        self.assertIn("last heartbeat", out)
+        self.assertIn("1 only in state", out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
