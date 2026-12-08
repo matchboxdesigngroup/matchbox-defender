@@ -5,7 +5,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 printf '\033[1m=== Unit tests ===\033[0m\n'
-python3 "$ROOT/tests/test_unit.py" 2>&1 | tail -5
+python3 -m unittest discover -s "$ROOT/tests" -p "test_*.py" 2>&1 | tail -5
 unit=${PIPESTATUS[0]}
 
 integration=0
