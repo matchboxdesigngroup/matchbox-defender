@@ -25,6 +25,10 @@ PATH_DEFAULTS = {
     "NEVER_BLOCK": "/etc/matchbox-defender/never-block",
     # http-context map wrapper, picked up by `include conf.d/*.conf;`.
     "MAP_CONF": "/etc/nginx/conf.d/matchbox-defender.conf",
+    # map_hash_* sizes. setup includes it at the top of the http block, because
+    # nginx fixes these sizes at the first `map` it parses (a site's own map in
+    # nginx.conf or an earlier conf.d file would otherwise make ours "duplicate").
+    "HASH_CONF": "/etc/nginx/matchbox-defender-hash.conf",
     # Generated map entries, included inside the map block (not in conf.d).
     "ENTRIES": "/etc/nginx/matchbox-defender-paths.conf",
     # server-context enforcement snippet.

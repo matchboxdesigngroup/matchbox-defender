@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -433,6 +434,24 @@ class TestNginxGen(unittest.TestCase):
         self.assertLess(wrapper.index("map_hash_bucket_size"), wrapper.index("map "))
         self.assertNotIn("map_hash", nginxgen.render_wrapper("/e.conf", blocks, False))
 
+    def test_hash_plan(self):
+        blocks = {"s.com/x": {}}
+        own = {"MATCHBOX_DEFENDER_MAP_CONF": "/n/conf.d/ours.conf",
+               "MATCHBOX_DEFENDER_HASH_CONF": "/n/hash.conf"}
+        with mock.patch.dict(os.environ, own):
+            head = "# configuration file /n/nginx.conf:\nhttp {}\n"
+            wired = head + "# configuration file /n/hash.conf:\nmap_hash_bucket_size 128;\n"
+            ext, text, emits = apply.hash_plan(wired, blocks)
+            self.assertEqual((ext, emits), ({}, False))
+            self.assertIn("map_hash_bucket_size 128;", text)
+            self.assertEqual(apply.hash_plan(head, blocks), ({}, None, True))
+            other = head.replace("http {}", "http { map_hash_bucket_size '512'; }")
+            self.assertEqual(apply.hash_plan(other, blocks),
+                             ({"map_hash_bucket_size": 512}, None, False))
+            both = wired.replace("http {}", "http { map_hash_bucket_size 512; }")
+            self.assertEqual(apply.hash_plan(both, blocks),
+                             ({"map_hash_bucket_size": 512}, nginxgen.HEADER, False))
+
     def test_external_hash_settings(self):
         dump = ("# configuration file /etc/nginx/nginx.conf:\nhttp { map_hash_bucket_size 256; "
                 "# map_hash_max_size 9;\n}\n# configuration file /etc/nginx/conf.d/ours.conf:\n"
@@ -477,6 +496,19 @@ class TestSetup(unittest.TestCase):
         self.assertFalse(nginxconf.glob_match("/a/x/b.conf", "/a/*.conf"))
         self.assertFalse(setup.include_covers("# include conf.d/*.conf;\n",
                                               "/etc/nginx/conf.d/x.conf", "/etc/nginx"))
+
+    def test_include_sources_finds_double_include(self):
+        target = "/etc/nginx/conf.d/matchbox-defender.conf"
+        dump = ("# configuration file /etc/nginx/nginx.conf:\nhttp {\n"
+                "    # include /etc/nginx/conf.d/old/*.conf;\n"
+                "    include /etc/nginx/conf.d/*.conf;\n    include sites-enabled/*;\n}\n"
+                "# configuration file /etc/nginx/sites-enabled/a:\n"
+                "include conf.d/*.conf;\nserver { listen 80; }\n")
+        found = setup.include_sources(dump, target, "/etc/nginx")
+        self.assertEqual([(f, n) for f, n, _ in found],
+                         [("/etc/nginx/nginx.conf", 3), ("/etc/nginx/sites-enabled/a", 1)])
+        single = dump.split("# configuration file /etc/nginx/sites-enabled")[0]
+        self.assertEqual(len(setup.include_sources(single, target, "/etc/nginx")), 1)
 
     def test_http_insert_point(self):
         text = "events {}\nhttp {\n}\n"

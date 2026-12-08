@@ -210,19 +210,38 @@ def enforcement_present(dump_text):
     return bool(ENFORCE_RE.search(dump_text))
 
 
-HASH_DIRECTIVE_RE = re.compile(r"(?:^|[;{}])\s*(map_hash_bucket_size|map_hash_max_size)\s+(\d+)\s*;", re.M)
+HASH_DIRECTIVE_RE = re.compile(
+    r"""(?:^|[;{}])\s*(map_hash_bucket_size|map_hash_max_size)\s+["']?(\d+)["']?\s*;""", re.M)
 
 
-def external_hash_settings(dump_text, own_path):
-    """map_hash_* directives set by files other than our wrapper. -> {name: int}."""
+def external_hash_settings(dump_text, own_paths):
+    """map_hash_* directives set by files other than ours. -> {name: int}."""
+    if isinstance(own_paths, str):
+        own_paths = {own_paths}
     from defender.nginxconf import split_dump
     found = {}
     for path, text in split_dump(dump_text or ""):
-        if path == own_path:
+        if path in own_paths:
             continue
         for m in HASH_DIRECTIVE_RE.finditer(re.sub(r"#[^\n]*", "", text)):
             found[m.group(1)] = int(m.group(2))
     return found
+
+
+def hash_plan(dump_text, blocks):
+    """Where the map_hash_* sizes go -> (external, hash_conf_text or None, wrapper_emits).
+
+    nginx fixes the sizes at the first `map` it parses, so they must come before
+    every map in http: setup includes HASH_CONF at the top of the http block.
+    Without that include (an older setup) they stay in the wrapper, which only
+    works when no other map is parsed first."""
+    external = external_hash_settings(dump_text, {env_path("MAP_CONF"), env_path("HASH_CONF")})
+    if config_was_read(dump_text, env_path("HASH_CONF")):
+        # Empty when the operator sets them: ours would be a duplicate.
+        return external, nginxgen.render_hash(blocks, emit=not external), False
+    if external:
+        return external, None, False
+    return external, None, True
 
 
 def soft_dump():
@@ -361,7 +380,7 @@ def _apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force
     map_conf, entries_path, snippet = (env_path("MAP_CONF"), env_path("ENTRIES"),
                                        env_path("SNIPPET"))
     dump = soft_dump()
-    external = external_hash_settings(dump, map_conf)
+    external, hash_text, wrapper_emits = hash_plan(dump, blocks)
     need = nginxgen.bucket_size_for(blocks)
     if external.get("map_hash_bucket_size", need) < need and not force:
         raise ToolError("map_hash_bucket_size %d is set elsewhere in the nginx config but "
@@ -369,10 +388,12 @@ def _apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force
                         "matchbox-defender can manage it"
                         % (external["map_hash_bucket_size"], need), EXIT_USAGE)
     files = {
-        map_conf: nginxgen.render_wrapper(entries_path, blocks, emit_hash_settings=not external),
+        map_conf: nginxgen.render_wrapper(entries_path, blocks, emit_hash_settings=wrapper_emits),
         entries_path: nginxgen.render_entries(blocks, iso(now)),
         snippet: nginxgen.render_snippet(cfg.response),
     }
+    if hash_text is not None:
+        files[env_path("HASH_CONF")] = hash_text
     current = {p: read_text(p) for p in files}
     changed = {p: t for p, t in files.items()
                if current[p] is None or not nginxgen.same_config(current[p], t)}
@@ -392,7 +413,10 @@ def _apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force
         return result
 
     if dry_run:
-        code, output = validate_standalone(files[map_conf], files[entries_path], files[snippet])
+        # Standalone there is no earlier map, so the sizes can sit in the wrapper.
+        code, output = validate_standalone(
+            nginxgen.render_wrapper(entries_path, blocks, emit_hash_settings=not external),
+            files[entries_path], files[snippet])
         result.update(validated=code == 0, nginx_t=output)
         if code != 0:
             raise ToolError("candidate config fails nginx -t (dry run, nothing written)",

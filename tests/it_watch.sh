@@ -69,6 +69,7 @@ CONF
 export MATCHBOX_DEFENDER_CONFIG="$D/defender.conf"
 export MATCHBOX_DEFENDER_MAP_CONF="$D/conf.d/matchbox-defender.conf"
 export MATCHBOX_DEFENDER_ENTRIES="$D/matchbox-defender-paths.conf"
+export MATCHBOX_DEFENDER_HASH_CONF="$D/matchbox-defender-hash.conf"
 export MATCHBOX_DEFENDER_SNIPPET="$D/snippets/matchbox-defender.conf"
 export MATCHBOX_DEFENDER_STATE_DIR="$D/state"
 export MATCHBOX_DEFENDER_EVENT_LOG="$D/events.log"

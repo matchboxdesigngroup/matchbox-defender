@@ -16,7 +16,7 @@ import re
 from defender import apply, nginxgen
 from defender.common import (EXIT_NO_NGINX, EXIT_OK, EXIT_USAGE, EXIT_VALIDATION,
                              ToolError, env_path, iso, nginx_args, nginx_cmd, run, utcnow)
-from defender.nginxconf import glob_match, split_dump
+from defender.nginxconf import glob_match, resolve, split_dump
 
 INCLUDE_RE = re.compile(r"^\s*include\s+([^;]+);", re.M)
 # nginx-blocklist's enforcement include; ours goes after it in the same block.
@@ -112,6 +112,20 @@ def include_covers(dump_text, target, prefix):
     return any(glob_match(target, p) for p in include_patterns(dump_text, prefix))
 
 
+def include_sources(dump_text, target, prefix):
+    """Every `include` that globs to `target` -> [(file, line, text)]. More
+    than one means nginx parses `target` twice, and its once-only directives
+    (map_hash_bucket_size) fail as duplicates."""
+    found = []
+    for path, body in split_dump(dump_text):
+        clean = re.sub(r"#[^\n]*", "", body)
+        for m in INCLUDE_RE.finditer(clean):
+            pattern = m.group(1).strip().strip("\"'")
+            if glob_match(target, resolve(pattern, prefix)):
+                found.append((path, clean.count("\n", 0, m.start(1)) + 1, m.group(0).strip()))
+    return found
+
+
 def stream_config_files(dump_text, prefix):
     """Files included from inside a `stream { }` block (where `if` is invalid)."""
     sections = split_dump(dump_text)
@@ -158,14 +172,25 @@ def cmd_setup(args, out):
                         "to edit nginx.conf blind" % code, EXIT_NO_NGINX,
                         {"nginx_T": (dump + err).strip()[-2000:]})
     prefix = conf_prefix(dump)
+    sources = include_sources(dump, map_conf, prefix)
+    if len(sources) > 1:
+        raise ToolError(
+            "%s is included %d times, so nginx would read it twice and reject it. Keep "
+            "one of these includes (the one in nginx.conf) and remove the others: %s"
+            % (map_conf, len(sources), "; ".join("%s:%d `%s`" % src for src in sources)),
+            EXIT_USAGE, {"includes": ["%s:%d" % (f, n) for f, n, _ in sources]})
     state = apply.load_state()
     blocks = state["blocks"]
-    external = apply.external_hash_settings(dump, map_conf)
+    hash_conf = env_path("HASH_CONF")
+    external = apply.external_hash_settings(dump, {map_conf, hash_conf})
     generated = {
         entries: nginxgen.render_entries(blocks, iso(utcnow())),
-        map_conf: nginxgen.render_wrapper(entries, blocks, emit_hash_settings=not external),
+        map_conf: nginxgen.render_wrapper(entries, blocks, emit_hash_settings=False),
         snippet: nginxgen.render_snippet(cfg.response),
     }
+    if not external or apply.config_was_read(dump, hash_conf):
+        # Emptied, not left stale, once the operator sets the sizes themselves.
+        generated[hash_conf] = nginxgen.render_hash(blocks, emit=not external)
     planned = {p: t for p, t in generated.items()
                if apply.read_text(p) is None or not nginxgen.same_config(apply.read_text(p), t)}
 
@@ -189,6 +214,19 @@ def cmd_setup(args, out):
                             % (main_conf, include_line), EXIT_USAGE)
         stage(main_conf, original, original[:point] + "\n    # Added by matchbox-defender setup.\n    "
               + include_line + "\n" + original[point:], "conf.d include")
+
+    # After the conf.d include, so this lands above it: the sizes must precede
+    # every `map` in http, or nginx rejects them as duplicates.
+    if not external and not (apply.config_was_read(dump, hash_conf)
+                             or include_covers(dump, hash_conf, prefix)):
+        original = staged(main_conf)
+        point = find_http_insert_point(original or "")
+        if point is None:
+            raise ToolError("no top-level `http { ... }` block in %s; add `include %s;` at its "
+                            "top by hand" % (main_conf, hash_conf), EXIT_USAGE)
+        stage(main_conf, original, original[:point] + "\n    # Added by matchbox-defender setup "
+              "(must stay above every map).\n    include %s;\n" % hash_conf + original[point:],
+              "map_hash include")
 
     if args.enforce:
         streams = stream_config_files(dump, prefix)
@@ -234,8 +272,9 @@ def cmd_setup(args, out):
 
     if args.dry_run:
         out.say(diff)
-        code, output = apply.validate_standalone(generated[map_conf], generated[entries],
-                                                 generated[snippet])
+        code, output = apply.validate_standalone(
+            nginxgen.render_wrapper(entries, blocks, emit_hash_settings=not external),
+            generated[entries], generated[snippet])
         payload.update(nginx_t_exit=code, nginx_t=output)
         out.say("nginx -t (generated files, standalone): %s" % ("ok" if code == 0 else "FAILED"))
         out.say("Dry run: nothing was written.")

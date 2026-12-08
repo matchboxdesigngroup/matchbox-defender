@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Fix: `setup` failed with `"map_hash_bucket_size" directive is duplicate`
+  when the server already had a `map` before conf.d. The sizes now live in
+  `/etc/nginx/matchbox-defender-hash.conf`, which setup includes at the top of
+  the http block. setup also refuses, with file and line, when the conf.d
+  wrapper is included twice.
+
 ## 1.0.0 (V1)
 
 First release: automatically block nginx paths flooded with 4xx responses.
