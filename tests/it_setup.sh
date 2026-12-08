@@ -53,6 +53,7 @@ export MATCHBOX_DEFENDER_SNIPPET="$D/snippets/matchbox-defender.conf"
 export MATCHBOX_DEFENDER_STATE_DIR="$D/state"
 export MATCHBOX_DEFENDER_NGINX_ARGS="-c $D/nginx.conf -p $D -e $D/error.log"
 export MATCHBOX_DEFENDER_SKIP_ROOT_CHECK=1
+export MATCHBOX_DEFENDER_EVENT_LOG="$D/events.log"
 printf '[block]\nreload_interval = 1s\n' > "$D/defender.conf"
 TOOL="$ROOT/bin/matchbox-defender"
 helper() { python3 "$ROOT/tests/it_helper.py" "$@"; local rc=$?; sleep 0.5; return $rc; }

@@ -157,6 +157,18 @@ failure; nginx is not reloaded. **A site enabled later is unprotected until
 `HOST` is the site's first `server_name`. A `*` host is rejected: an entry
 without a host would block that path on every site, including real pages.
 
+## Audit log
+
+Every block, unblock, expiry, near miss (`suppressed`), circuit-breaker trip,
+failed apply and config reload is appended as one JSON line to
+`/var/log/matchbox-defender/events.log` (fields: `ts`, `event`, `host`,
+`path`, `hits`, `clients`, `window`, `duration`, `source`, `reason`,
+`observe`, `defender_version`). Writes use `O_APPEND` with one `write()` per
+line under 4 KiB, so concurrent writers never interleave. Rotation:
+`contrib/logrotate/matchbox-defender`. Wazuh decoder and rules (alerts on
+`block`, high-level on `circuit_breaker` and `apply_failed`):
+`contrib/wazuh/`.
+
 ## Global flags
 
 `--dry-run`, `--quiet`, `--json`, `--force`, `--config PATH`. Accepted before

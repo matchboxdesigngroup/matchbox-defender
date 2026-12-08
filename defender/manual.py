@@ -74,8 +74,10 @@ def cmd_block(args, out):
                 raise ToolError("%s%s matches guards.never_block; use --force to block it anyway"
                                 % (host, path), EXIT_USAGE)
             forced.append(host + path)
-        recs.append(apply.make_block(host, path, ttl, now, source="manual",
-                                     reason=args.reason or ""))
+        reason = args.reason or ""
+        if host + path in forced:
+            reason = ("forced past never_block; " + reason).strip("; ")
+        recs.append(apply.make_block(host, path, ttl, now, source="manual", reason=reason))
     result = apply.apply_blocks(cfg, out, add=recs, dry_run=args.dry_run, force=args.force,
                                 action="block", now=now)
     result["forced_never_block"] = forced

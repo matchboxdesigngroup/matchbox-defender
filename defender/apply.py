@@ -281,7 +281,7 @@ def make_block(host, path, duration, now, hits=None, clients=None, source="", re
         nginxgen.check_key(host, path)
     except nginxgen.KeyError_ as exc:
         raise ToolError("cannot block %s%s: %s" % (host, path, exc), EXIT_USAGE)
-    return {"host": host, "path": path, "added": iso(now),
+    return {"host": host, "path": path, "added": iso(now), "duration": duration,
             "expires": iso(now + datetime.timedelta(seconds=duration)) if duration else None,
             "hits": hits, "clients": clients, "source": source, "reason": reason}
 
@@ -307,7 +307,24 @@ def _cap_check(cfg, blocks, new_keys, force):
 
 
 def apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force=False,
-                 defer=False, action="apply", now=None):
+                 defer=False, action="apply", now=None, source="manual", reason=""):
+    """apply_blocks plus the audit log: block/unblock/expire on success,
+    apply_failed when nginx rejected or could not load the change."""
+    from defender import events
+    try:
+        result = _apply_blocks(cfg, out, add, remove, flush, dry_run, force, defer, action, now)
+    except ToolError as exc:
+        if exc.exit_code in (EXIT_VALIDATION, EXIT_NO_NGINX) and not dry_run:
+            events.emit("apply_failed", source=source, reason="%s: %s" % (action, exc.message))
+        raise
+    if not dry_run:
+        events.log_apply_result(result, cfg, source, reason,
+                                blocks={r["host"] + r["path"]: r for r in add})
+    return result
+
+
+def _apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force=False,
+                  defer=False, action="apply", now=None):
     """Change the block set and make it live. Returns a result dict.
 
     add: block records from make_block. remove: map keys. Expired blocks are
@@ -316,10 +333,12 @@ def apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force=
     require_nginx()
     now = now or utcnow()
     state = load_state()
-    blocks = {} if flush else dict(state["blocks"])
+    blocks = dict(state["blocks"])
     expired = expired_keys(blocks, now)
     for key in expired:
         del blocks[key]
+    if flush:
+        remove = list(blocks)
     removed = [k for k in remove if blocks.pop(k, None) is not None]
     added, extended = [], []
     for rec in add:

@@ -31,7 +31,7 @@ PATH_DEFAULTS = {
     "SNIPPET": "/etc/nginx/snippets/matchbox-defender.conf",
     "STATE_DIR": "/var/lib/matchbox-defender",
     "LOG_DIR": "/var/log/nginx",
-    "EVENT_LOG": "/var/log/matchbox-defender/events.jsonl",
+    "EVENT_LOG": "/var/log/matchbox-defender/events.log",
     "NGINX_BIN": "nginx",
 }
 

@@ -1,0 +1,10 @@
+/var/log/matchbox-defender/events.log {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root adm
+    # Writers open the file per record with O_APPEND, so no signal is needed.
+}
