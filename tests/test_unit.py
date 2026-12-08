@@ -19,7 +19,7 @@ import gzip  # noqa: E402
 import shutil  # noqa: E402
 import time  # noqa: E402
 
-from defender import accesslog, apply, errorlog, events, nginxgen, setup, cli, common, config, nginxconf, sites  # noqa: E402
+from defender import accesslog, apply, errorlog, events, watch, nginxgen, setup, cli, common, config, nginxconf, sites  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
@@ -613,6 +613,54 @@ class TestEvents(unittest.TestCase):
 
     def test_unwritable_log_never_raises(self):
         self.assertFalse(events.write(events.make_record("block"), "/proc/nope/events.log"))
+
+
+class TestFollow(unittest.TestCase):
+    def test_tail_rotation_truncation_partial_lines(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "a.log")
+        with open(path, "w") as fh:
+            fh.write("old\n")
+        f = watch.Followed(path)               # starts at the end
+        self.assertEqual(f.poll(), [])
+        with open(path, "a") as fh:
+            fh.write("one\ntw")
+        self.assertEqual(f.poll(), ["one"])     # partial line held back
+        with open(path, "a") as fh:
+            fh.write("o\n")
+        self.assertEqual(f.poll(), ["two"])
+        with open(path, "a") as fh:
+            fh.write("last-before-rotate\n")
+        os.rename(path, path + ".1")
+        with open(path, "w") as fh:
+            fh.write("fresh\n")
+        self.assertEqual(f.poll(), ["last-before-rotate", "fresh"])
+        with open(path, "w") as fh:           # truncate in place, same inode
+            fh.write("x\n")                   # (seen before it outgrows the old offset)
+        self.assertEqual(f.poll(), ["x"])
+        f.close()
+        shutil.rmtree(d)
+
+    def test_previous_rotation_and_seek(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "a.log")
+        self.assertIsNone(watch.previous_rotation(path))
+        open(path + ".1.gz", "w").close()
+        self.assertEqual(watch.previous_rotation(path), path + ".1.gz")
+        open(path + ".1", "w").close()
+        self.assertEqual(watch.previous_rotation(path), path + ".1")
+        base = datetime.datetime(2026, 12, 8, 0, 0, 0, tzinfo=datetime.timezone.utc)
+        with open(path, "w") as fh:
+            for i in range(20000):
+                t = (base + datetime.timedelta(seconds=i)).strftime("%d/%b/%Y:%H:%M:%S +0000")
+                fh.write('1.1.1.1 - - [%s] "GET /p%d HTTP/1.1" 200 0 "-" "-"\n' % (t, i))
+        parser = accesslog.AccessLogParser()
+        cutoff = (base + datetime.timedelta(seconds=15000)).timestamp()
+        self.assertGreater(watch.seek_plain(path, parser, cutoff), 0)
+        recs = list(watch.backfill_records(path, parser, "h", cutoff))
+        self.assertEqual(len(recs), 5000)
+        self.assertEqual(recs[0][2].path, "/p15000")
+        shutil.rmtree(d)
 
 
 if __name__ == "__main__":

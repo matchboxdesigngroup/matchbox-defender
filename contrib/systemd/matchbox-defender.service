@@ -1,0 +1,35 @@
+[Unit]
+Description=Matchbox Defender: block nginx paths flooded with 4xx responses
+Documentation=https://github.com/matchboxdesigngroup/matchbox-defender
+After=nginx.service
+Wants=nginx.service
+
+[Service]
+Type=simple
+# Start with --observe on every new server; drop it once `analyze` and the
+# event log show only the blocks you want.
+ExecStart=/usr/local/bin/matchbox-defender watch
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# Runs as root: it rewrites nginx config and runs `nginx -s reload`.
+User=root
+# Hardening compatible with that job (it needs /etc/nginx, its state and log
+# dirs writable, and to signal nginx):
+ProtectSystem=full
+ReadWritePaths=/etc/nginx /var/lib/matchbox-defender /var/log/matchbox-defender /run
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# Not compatible: PrivateDevices/ProtectProc=invisible can break `nginx -s`
+# finding its master; DynamicUser/User=nginx cannot reload nginx.
+StateDirectory=matchbox-defender
+LogsDirectory=matchbox-defender
+
+[Install]
+WantedBy=multi-user.target
