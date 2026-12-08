@@ -296,17 +296,14 @@ def expired_keys(blocks, now):
 
 
 def _cap_check(cfg, blocks, new_keys, force):
+    """block.max_paths caps paths blocked at once. It is documented as applying
+    per host and in total; with one value the total bound implies the per-host
+    one, so a single check covers both."""
     if force or not new_keys:
         return
     if len(blocks) > cfg.max_paths:
         raise ToolError("refusing: %d paths would be blocked, over block.max_paths=%d "
                         "(use --force to override)" % (len(blocks), cfg.max_paths), EXIT_USAGE)
-    per_host = {}
-    for meta in blocks.values():
-        per_host[meta["host"]] = per_host.get(meta["host"], 0) + 1
-    over = sorted(h for h, n in per_host.items() if n > cfg.max_paths)
-    if over:
-        raise ToolError("refusing: over block.max_paths on %s" % ", ".join(over), EXIT_USAGE)
 
 
 def apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force=False,
