@@ -226,6 +226,8 @@ def cmd_analyze(args, out):
             for s in suppressed:
                 out.say("  %s  %s%s  %s (hits=%d clients=%d)" % (
                     when(s.at), s.host, s.path, s.reason, s.hits, s.clients))
+        if changed:
+            out.say("\nState changes (real pages now 404ing):")
         for c in changed:
             out.say("  %s  %s%s  state changed: %d 404/410s since last success at %s" % (
                 when(c.at), c.host, c.path, c.run_length, when(c.last_success)))
