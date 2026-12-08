@@ -65,6 +65,15 @@ class TestThreshold(unittest.TestCase):
         self.assertEqual(run(d, [rec(i, "/gone", 404, "c%d" % (i % 2)) for i in range(8)]), [])
         self.assertEqual(len(kinds(d.feed(rec(9, "/gone", 404, "c9")), BlockDecision)), 1)
 
+    def test_noisy_client_does_not_hide_others(self):
+        d = Detector(cfg(min_clients=4, threshold=5))
+        recs = [rec(0, "/g", 404, "a"), rec(0.1, "/g", 404, "b")] + \
+               [rec(1 + i * 0.01, "/g", 404, "noisy") for i in range(100)]
+        self.assertEqual(run(d, recs), [])  # only 3 distinct clients so far
+        ev = run(d, [rec(3, "/g", 404, "d")])
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0].hits, ev[0].clients, ev[0].first_seen), (103, 4, T0.timestamp()))
+
     def test_only_configured_statuses_count(self):
         ev = run(Detector(cfg()), [rec(i, "/x", s) for i, s in enumerate([403, 401, 429, 444, 400, 500])])
         self.assertEqual(ev, [])

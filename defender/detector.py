@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 
 DEFAULT_MAX_KEYS = 200_000
 SAMPLE_UAS = 3
+# Hard bound on hits remembered for one key inside a window (a suppressed
+# flood on a never-block path would otherwise grow with the request rate).
+MAX_HITS_PER_KEY = 10_000
 
 
 @dataclass
@@ -46,10 +49,11 @@ class StateChanged:
 
 
 class _Track:
-    __slots__ = ("hits", "last_qualifying", "last_seen", "suppressed_at")
+    __slots__ = ("hits", "clients", "last_qualifying", "last_seen", "suppressed_at")
 
-    def __init__(self, maxlen):
-        self.hits = deque(maxlen=maxlen)  # (ts, client, user_agent)
+    def __init__(self):
+        self.hits = deque()               # (ts, client, user_agent) inside the window
+        self.clients = {}                 # client -> hits from it inside the window
         self.last_qualifying = None       # last status in `statuses` (not 499)
         self.last_seen = 0.0
         self.suppressed_at = None
@@ -76,9 +80,6 @@ class Detector:
         self.evictions = 0
         self.records = 0
         self._last_sweep = 0.0
-        # A window of hits never needs more than a few thresholds' worth of
-        # entries to answer "count >= threshold" and "distinct clients".
-        self._maxlen = max(cfg.threshold, cfg.min_clients) * 4
 
     # ------------------------------------------------------------ block set
 
@@ -162,7 +163,7 @@ class Detector:
     def _count(self, key, ts, rec, qualifying):
         t = self.tracks.get(key)
         if t is None:
-            t = self.tracks[key] = _Track(self._maxlen)
+            t = self.tracks[key] = _Track()
             if len(self.tracks) > self.max_keys:
                 self.tracks.popitem(last=False)
                 self.evictions += 1
@@ -172,12 +173,18 @@ class Detector:
         if qualifying:
             t.last_qualifying = ts
         t.hits.append((ts, rec.client, rec.user_agent))
+        t.clients[rec.client] = t.clients.get(rec.client, 0) + 1
         horizon = ts - self.cfg.window
-        while t.hits and t.hits[0][0] <= horizon:
-            t.hits.popleft()
+        while t.hits and (t.hits[0][0] <= horizon or len(t.hits) > MAX_HITS_PER_KEY):
+            _, old, _ = t.hits.popleft()
+            n = t.clients[old] - 1
+            if n:
+                t.clients[old] = n
+            else:
+                del t.clients[old]
         if len(t.hits) < self.cfg.threshold:
             return []
-        clients = len({h[1] for h in t.hits})
+        clients = len(t.clients)
         if clients < self.cfg.min_clients:
             return []
         reason = self._guard(key, ts)
