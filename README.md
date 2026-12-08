@@ -169,6 +169,18 @@ line under 4 KiB, so concurrent writers never interleave. Rotation:
 `block`, high-level on `circuit_breaker` and `apply_failed`):
 `contrib/wazuh/`.
 
+## Diagnostics
+
+`matchbox-defender check` reports OK / WARN / FAIL (any FAIL exits 2) for:
+nginx installed and running; the three generated files exist and are read by
+nginx; **every http server block enforces blocks** (uncovered blocks listed as
+`file:line`); config valid; every log glob matches a readable file; at least
+90% of recent access-log lines parse with `logs.format` (a sample line is
+printed otherwise, since a mismatch means the detector sees nothing); each
+access log yields a site; blocked paths that served 2xx/3xx recently (a block
+on a real page?); `map_hash_bucket_size` headroom; state and paths file in
+sync; and the watch daemon's unit and heartbeat.
+
 ## Global flags
 
 `--dry-run`, `--quiet`, `--json`, `--force`, `--config PATH`. Accepted before
