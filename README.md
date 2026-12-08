@@ -23,6 +23,53 @@ sudo cp -r defender /usr/local/lib/matchbox-defender/
 sudo install -m 0755 bin/matchbox-defender /usr/local/bin/matchbox-defender
 ```
 
+## Configuration
+
+`/etc/matchbox-defender/defender.conf` (INI; override with `--config` or
+`MATCHBOX_DEFENDER_CONFIG`). A missing file means all defaults, and every key
+is optional. `matchbox-defender config show` prints the effective config and
+`matchbox-defender config check` validates it (exit 1 on error) and reports
+access logs that map to no site or to several.
+
+```ini
+[detect]
+statuses = 404 410        ; codes that count toward a path's total (499 is handled by count_499)
+threshold = 5             ; this many qualifying responses...
+window = 60s              ; ...inside this sliding window triggers a block
+min_clients = 1           ; distinct client IPs required
+ignore_query = true
+count_499 = conditional   ; off | conditional
+
+[block]
+duration = 6h
+response = 404            ; 403 404 410 444
+max_paths = 500
+max_new_per_minute = 50
+reload_interval = 10s
+
+[guards]
+recent_success_window = 1h
+state_change_after = 5
+never_block = / /wp-admin/* /wp-login.php /wp-json/* /xmlrpc.php /robots.txt /favicon.ico /.well-known/*
+
+[logs]
+access = /var/log/nginx/*access.log
+error = /var/log/nginx/*error.log
+format = combined
+host_from = nginx         ; nginx | filename | $variable
+host_regex = ^(?P<host>.+?)[.-]access\.log$
+```
+
+`never_block` entries are shell globs on the normalised path, optionally
+scoped to one site as `host:/glob`.
+
+**Site attribution.** The `combined` format has no host field, so with
+`host_from = nginx` each access log is mapped to its site from `nginx -T`:
+the `access_log` in each `server` block is paired with that block's first
+`server_name` (what `$server_name` holds). A log written by several sites, or
+by none, is reported and skipped, never treated as all sites. With
+`host_from = filename` the site comes from the log filename via `host_regex`.
+
 ## Global flags
 
 `--dry-run`, `--quiet`, `--json`, `--force`, `--config PATH`. Accepted before

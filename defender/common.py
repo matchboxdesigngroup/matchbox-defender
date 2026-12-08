@@ -95,3 +95,48 @@ class Out:
             if isinstance(value, (list, tuple)):
                 value = "; ".join(str(v) for v in value)
             print("  %s: %s" % (key, value), file=self.err)
+
+
+DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def parse_duration(text):
+    """'30s', '5m', '6h', '1d', '3600' -> seconds. Raises ValueError."""
+    import re
+    match = re.match(r"^(\d+)\s*([smhdw]?)$", str(text).strip(), re.I)
+    if not match:
+        raise ValueError("unparseable duration %r (use e.g. 30s, 5m, 6h, 1d)" % text)
+    return int(match.group(1)) * DURATION_UNITS[match.group(2).lower()]
+
+
+def human_duration(seconds):
+    seconds = int(seconds)
+    for unit, size in (("w", 604800), ("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size and seconds % size == 0:
+            return "%d%s" % (seconds // size, unit)
+    return "%ds" % seconds
+
+
+def run(cmd, timeout=30):
+    """Run a command, return (returncode, stdout, stderr). Never raises on exit."""
+    import subprocess
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return 127, "", "%s: not found" % cmd[0]
+    except subprocess.TimeoutExpired:
+        return 124, "", "%s: timed out" % cmd[0]
+    return res.returncode, res.stdout, res.stderr
+
+
+def nginx_cmd(*args):
+    return [env_path("NGINX_BIN")] + nginx_args() + list(args)
+
+
+def nginx_dump():
+    """`nginx -T` output, or raise ToolError(EXIT_NO_NGINX)."""
+    code, out, err = run(nginx_cmd("-T"))
+    if code != 0:
+        raise ToolError("nginx -T failed: %s" % (err.strip() or "exit %d" % code),
+                        EXIT_NO_NGINX)
+    return out

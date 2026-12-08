@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from defender import __version__
+from defender import __version__, config
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -66,6 +66,8 @@ def build_parser():
         p = sub.add_parser(name, help=help_text, description=help_text)
         add_global_flags(p, suppress=True)
         parsers[name] = p
+    parsers["config"].add_argument("action", choices=("show", "check"),
+                                   help="show the effective config, or validate it")
     return parser, parsers
 
 
@@ -76,6 +78,7 @@ def not_implemented(name):
 
 
 COMMANDS = {name: not_implemented(name) for name, _ in SUBCOMMANDS}
+COMMANDS["config"] = config.cmd_config
 
 
 def main(argv=None):
