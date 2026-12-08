@@ -4,7 +4,7 @@
 
 [detect]
 statuses = 404 410        ; codes that count toward a path's total (499 is handled by count_499)
-threshold = 5             ; this many qualifying responses...
+threshold = 2             ; this many qualifying responses...
 window = 60s              ; ...inside this sliding window triggers a block
 min_clients = 1           ; distinct client IPs required
 ignore_query = true

@@ -133,7 +133,7 @@ class TestConfig(unittest.TestCase):
     def test_defaults(self):
         cfg = config.parse_config("")
         self.assertEqual(cfg.statuses, (404, 410))
-        self.assertEqual((cfg.threshold, cfg.window, cfg.min_clients), (5, 60, 1))
+        self.assertEqual((cfg.threshold, cfg.window, cfg.min_clients), (2, 60, 1))
         self.assertTrue(cfg.ignore_query)
         self.assertEqual(cfg.count_499, "conditional")
         self.assertEqual((cfg.duration, cfg.response, cfg.max_paths), (21600, 404, 500))

@@ -4,6 +4,8 @@
 
 - Default log globs now include SpinupWP's `/var/log/spinupwp/*/access.log`
   and `error.log` (the old `/var/log/nginx` globs are kept).
+- Default `threshold` is now 2 (was 5): a path is blocked at 2 qualifying
+  responses in 60 seconds.
 - Fix: `setup` failed with `"map_hash_bucket_size" directive is duplicate`
   when the server already had a `map` before conf.d. The sizes now live in
   `/etc/nginx/matchbox-defender-hash.conf`, which setup includes at the top of

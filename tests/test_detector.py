@@ -34,7 +34,8 @@ def kinds(events, cls):
 
 
 def cfg(**over):
-    base = parse_config("")
+    # The detector tests are written for threshold 5, whatever the shipped default.
+    base = dataclasses.replace(parse_config(""), threshold=5)
     return dataclasses.replace(base, **over)
 
 

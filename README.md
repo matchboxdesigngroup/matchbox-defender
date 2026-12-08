@@ -120,7 +120,7 @@ access logs that map to no site or to several.
 ```ini
 [detect]
 statuses = 404 410        ; codes that count toward a path's total (499 is handled by count_499)
-threshold = 5             ; this many qualifying responses...
+threshold = 2             ; this many qualifying responses...
 window = 60s              ; ...inside this sliding window triggers a block
 min_clients = 1           ; distinct client IPs required
 ignore_query = true
@@ -145,6 +145,10 @@ format = combined
 host_from = nginx         ; nginx | filename | $variable
 host_regex = ^(?P<host>.+?)[.-]access\.log$
 ```
+
+`host_from = filename` matches `host_regex` against the file name only, so it
+cannot name the site for SpinupWP's `/var/log/spinupwp/<site>/access.log`;
+keep the default `host_from = nginx` there.
 
 `never_block` entries are shell globs on the normalised path, optionally
 scoped to one site as `host:/glob`.
