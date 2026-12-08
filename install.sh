@@ -11,7 +11,7 @@ LIB="$PREFIX/lib/matchbox-defender"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
     || { echo "matchbox-defender needs Python 3.10+" >&2; exit 1; }
 
-install -d "$LIB" /etc/matchbox-defender /var/lib/matchbox-defender /var/log/matchbox-defender
+install -d "$PREFIX/bin" "$LIB" /etc/matchbox-defender /var/lib/matchbox-defender /var/log/matchbox-defender
 rm -rf "$LIB/defender"
 cp -r "$ROOT/defender" "$LIB/"
 find "$LIB/defender" -name __pycache__ -prune -exec rm -rf {} +
