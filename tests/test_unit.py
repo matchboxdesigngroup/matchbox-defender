@@ -154,7 +154,7 @@ reload_interval = 30s
 [guards]
 recent_success_window = 30m
 state_change_after = 2
-never_block = /keep/* shop.com:/cart
+never_block = /keep/* shop.com:/cart /a:b*
 [logs]
 access = /a/*.log /b/*.log
 error = /a/err.log
@@ -172,6 +172,7 @@ host_regex = ^(?P<host>[^_]+)_
         self.assertTrue(cfg.is_never_block("any", "/keep/x"))
         self.assertTrue(cfg.is_never_block("shop.com", "/cart"))
         self.assertFalse(cfg.is_never_block("other.com", "/cart"))
+        self.assertTrue(cfg.is_never_block("any", "/a:bc"))
         self.assertEqual(cfg.access, ("/a/*.log", "/b/*.log"))
         self.assertEqual(cfg.error, ("/a/err.log",))
         self.assertIn('"$request"', cfg.format)
