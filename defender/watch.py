@@ -130,19 +130,23 @@ def seek_plain(path, parser, cutoff):
 
 
 def backfill_records(path, parser, host, cutoff, end=None):
-    """Records at or after `cutoff` from one file (plain or .gz), up to byte `end`."""
+    """Records at or after `cutoff` from one file (plain or .gz). For a plain
+    file, stop at absolute byte offset `end` (where live following starts)."""
     if path.endswith(".gz"):
-        fh = open_log(path)
-    else:
-        fh = open(path, "r", encoding="utf-8", errors="surrogateescape")
-        fh.seek(seek_plain(path, parser, cutoff))
-    read = 0
-    with fh:
-        for line in fh:
-            read += len(line)
-            if end is not None and read > end:
+        with open_log(path) as fh:
+            for line in fh:
+                rec = parser.parse(line, host)
+                if rec is not None and rec.time.timestamp() >= cutoff:
+                    yield rec.time.timestamp(), id(rec), rec
+        return
+    with open(path, "rb") as fh:
+        pos = seek_plain(path, parser, cutoff)
+        fh.seek(pos)
+        for raw in fh:
+            pos += len(raw)
+            if end is not None and pos > end:
                 break
-            rec = parser.parse(line, host)
+            rec = parser.parse(raw.decode("utf-8", "surrogateescape"), host)
             if rec is not None and rec.time.timestamp() >= cutoff:
                 yield rec.time.timestamp(), id(rec), rec
 
@@ -275,9 +279,11 @@ class Watcher:
         complete = True
         for path in self.live_paths():
             host = self.site_for(path)
-            if host not in wanted:
+            if host not in wanted or not complete:
                 continue
             for f in filter(None, (previous_rotation(path), path)):
+                if not complete:
+                    break
                 for _ts, _id, rec in backfill_records(f, self.parser, host, cutoff):
                     if time.monotonic() > deadline:
                         complete = False
@@ -343,7 +349,11 @@ class Watcher:
     def expire(self, now):
         if self.observe:
             return
-        state = apply.load_state()
+        try:
+            state = apply.load_state()
+        except ToolError as exc:
+            log("error", "cannot read state", reason=exc.message)
+            return
         if apply.expired_keys(state["blocks"], utcnow()) and now - self.last_apply >= self.cfg.reload_interval:
             self.apply([], now)
 
