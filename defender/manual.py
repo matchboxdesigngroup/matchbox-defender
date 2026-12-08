@@ -76,7 +76,7 @@ def cmd_block(args, out):
             forced.append(host + path)
         reason = args.reason or ""
         if host + path in forced:
-            reason = ("forced past never_block; " + reason).strip("; ")
+            reason = "forced past never_block" + ("; " + reason if reason else "")
         recs.append(apply.make_block(host, path, ttl, now, source="manual", reason=reason))
     result = apply.apply_blocks(cfg, out, add=recs, dry_run=args.dry_run, force=args.force,
                                 action="block", now=now)
