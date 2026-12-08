@@ -160,7 +160,7 @@ def _never_block(errors, value):
     for item in value.split():
         host, sep, pattern = item.partition(":")
         if not sep or item.startswith("/"):
-            host, pattern = None, item
+            host, sep, pattern = None, "", item
         if not pattern.startswith("/") or (sep and not host):
             errors.append("guards.never_block: %r must be /glob or host:/glob" % item)
             continue
