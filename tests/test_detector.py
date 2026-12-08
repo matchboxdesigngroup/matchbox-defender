@@ -93,6 +93,20 @@ class TestGuards(unittest.TestCase):
         ev = run(Detector(cfg()), [rec(i, "/wp-admin/x.php", 404) for i in range(7)])
         self.assertEqual([(e.reason, e.hits) for e in ev], [("never_block", 5)])
 
+    def test_pinned(self):
+        d = Detector(cfg())
+        d.pinned = {(HOST, "/p"): T0.timestamp() + 100}
+        self.assertEqual([e.reason for e in run(d, [rec(i, "/p", 404) for i in range(5)])], ["pinned"])
+        self.assertEqual(len(kinds(run(d, [rec(200 + i, "/p", 404) for i in range(5)]), BlockDecision)), 1)
+
+    def test_sync_from_state(self):
+        d = Detector(cfg())
+        d.sync_from_state({"blocks": {HOST + "/b": {"host": HOST, "path": "/b",
+                                                    "expires": "2999-01-01T00:00:00Z"}},
+                           "pins": {HOST + "/p": "2999-01-01T00:00:00Z"}})
+        self.assertTrue(d.is_blocked((HOST, "/b"), T0.timestamp()))
+        self.assertEqual([e.reason for e in run(d, [rec(i, "/p", 404) for i in range(5)])], ["pinned"])
+
     def test_recent_success(self):
         recs = [rec(0, "/page", 200)] + [rec(1 + i, "/page", 404) for i in range(4)]
         ev = run(Detector(cfg(state_change_after=10)), recs + [rec(6, "/page", 404)])

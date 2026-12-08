@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from defender import __version__, apply, config, setup
+from defender import __version__, apply, config, manual, setup
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -24,6 +24,9 @@ SUBCOMMANDS = [
     ("setup", "create the nginx files and wire them in"),
     ("config", "show or validate the defender config"),
 ]
+
+
+ALIASES = {"unblock": ["rm", "remove"], "list": ["ls"]}
 
 
 class Parser(argparse.ArgumentParser):
@@ -63,7 +66,8 @@ def build_parser():
                                 parser_class=Parser)
     parsers = {}
     for name, help_text in SUBCOMMANDS:
-        p = sub.add_parser(name, help=help_text, description=help_text)
+        p = sub.add_parser(name, help=help_text, description=help_text,
+                           aliases=ALIASES.get(name, []))
         add_global_flags(p, suppress=True)
         parsers[name] = p
     parsers["setup"].add_argument("--enforce", action="store_true",
@@ -72,6 +76,21 @@ def build_parser():
     parsers["setup"].add_argument("--only", action="append", metavar="GLOB",
                                   help="with --enforce, only edit files matching this glob "
                                        "(repeatable)")
+    p = parsers["block"]
+    p.add_argument("host", help="site, as its first server_name")
+    p.add_argument("path", nargs="+", help="path(s); normalised like nginx's $uri")
+    p.add_argument("--ttl", metavar="DURATION", help="e.g. 30m, 6h, 7d (default: block.duration)")
+    p.add_argument("--reason", default="", help="free text kept with the block")
+    p = parsers["unblock"]
+    p.add_argument("host")
+    p.add_argument("path", nargs="+")
+    p.add_argument("--pin", action="store_true",
+                   help="also keep the detector off these paths for block.duration")
+    parsers["list"].add_argument("--host", help="only this site")
+    p = parsers["test"]
+    p.add_argument("target", help="URL, host/path, or host (with path as a second argument)")
+    p.add_argument("path", nargs="?")
+    parsers["flush"].add_argument("--yes", action="store_true", help="confirm")
     parsers["config"].add_argument("action", choices=("show", "check"),
                                    help="show the effective config, or validate it")
     return parser, parsers
@@ -87,6 +106,11 @@ COMMANDS = {name: not_implemented(name) for name, _ in SUBCOMMANDS}
 COMMANDS["config"] = config.cmd_config
 COMMANDS["apply"] = apply.cmd_apply
 COMMANDS["setup"] = setup.cmd_setup
+for _name in ("block", "unblock", "list", "test", "prune", "flush", "status"):
+    COMMANDS[_name] = getattr(manual, "cmd_" + _name)
+for _name, _aliases in ALIASES.items():
+    for _alias in _aliases:
+        COMMANDS[_alias] = COMMANDS[_name]
 
 
 def main(argv=None):
