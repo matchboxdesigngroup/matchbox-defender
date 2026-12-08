@@ -30,7 +30,9 @@ def split_dump(dump_text):
     """-> ordered list of (path, text) for each file in `nginx -T` output."""
     parts = FILE_HEADER.split(dump_text)
     # parts = [preamble, path1, text1, path2, text2, ...]
-    return [(parts[i], parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
+    # Drop the newline that ends the header line, so offsets map to file lines.
+    return [(parts[i], parts[i + 1][1:] if parts[i + 1].startswith("\n") else parts[i + 1])
+            for i in range(1, len(parts) - 1, 2)]
 
 
 def tokenize(text):

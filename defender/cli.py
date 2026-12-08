@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from defender import __version__, apply, config, manual, setup
+from defender import __version__, apply, check, config, manual, setup
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -106,6 +106,7 @@ COMMANDS = {name: not_implemented(name) for name, _ in SUBCOMMANDS}
 COMMANDS["config"] = config.cmd_config
 COMMANDS["apply"] = apply.cmd_apply
 COMMANDS["setup"] = setup.cmd_setup
+COMMANDS["check"] = check.cmd_check
 for _name in ("block", "unblock", "list", "test", "prune", "flush", "status"):
     COMMANDS[_name] = getattr(manual, "cmd_" + _name)
 for _name, _aliases in ALIASES.items():

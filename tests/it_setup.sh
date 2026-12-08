@@ -32,6 +32,7 @@ server {
     listen 127.0.0.1:$PORT;
     listen 127.0.0.2:$PORT;
     server_name a.test www.a.test;
+    access_log $D/a.test-access.log;
     include $D/snippets/blocklist.conf;
     location / { return 200 "a\n"; }
 }
@@ -42,7 +43,7 @@ server {
 }
 CONF
 cat > "$D/sites-available/b" <<CONF
-server { listen 127.0.0.1:$PORT; server_name b.test; location / { return 200 "b\n"; } }
+server { listen 127.0.0.1:$PORT; server_name b.test; access_log $D/b.test-access.log; location / { return 200 "b\n"; } }
 CONF
 ln -s ../sites-available/a "$D/sites-enabled/a"
 
@@ -95,6 +96,36 @@ check "new site uncovered before setup" "$(code /gone b.test)" "200"
 [ -L "$D/sites-enabled/b" ] && ok "new symlink survives" || bad "new symlink survives"
 reload
 check "new site covered after setup" "$(code /gone b.test)" "404"
+
+printf '\n-- check --\n'
+printf '[block]\nreload_interval = 1s\n[logs]\naccess = %s/*-access.log\nerror = %s/error.log\nhost_from = filename\n' "$D" "$D" > "$D/defender.conf"
+for i in 1 2 3; do code /fine a.test >/dev/null; code /fine b.test >/dev/null; done
+"$TOOL" check > "$D/check.out" 2>&1; check "healthy check exits 0" "$?" "0"
+grep -q '^\[FAIL' "$D/check.out" && bad "healthy check has no FAIL" "$(grep FAIL "$D/check.out")" || ok "healthy check has no FAIL"
+
+cat > "$D/sites-available/c" <<CONF
+server { listen 127.0.0.1:$PORT; server_name c.test; location / { return 200; } }
+CONF
+ln -s ../sites-available/c "$D/sites-enabled/c"; reload
+out=$("$TOOL" check 2>&1); check "uncovered server block exits 2" "$?" "2"
+echo "$out" | grep -q "FAIL.*enforcement.*sites-enabled/c:1" && ok "uncovered block named with file:line" || bad "uncovered block named with file:line" "$out"
+rm "$D/sites-enabled/c"; reload
+
+ln -s "$D/nonexistent" "$D/broken-access.log"
+out=$("$TOOL" check 2>&1); check "unreadable log exits 2" "$?" "2"
+echo "$out" | grep -q "FAIL.*broken-access.log is not readable" && ok "unreadable log reported" || bad "unreadable log reported" "$out"
+rm "$D/broken-access.log"
+
+cp "$D/defender.conf" "$D/defender.conf.good"
+printf 'format = $remote_addr [$time_iso8601] "$request" $status\n' >> "$D/defender.conf"
+out=$("$TOOL" check 2>&1); check "mismatched format exits 2" "$?" "2"
+echo "$out" | grep -q "FAIL.*format.*parse with logs.format.*Sample: 127.0.0.1" && ok "format mismatch shows a sample" || bad "format mismatch shows a sample" "$out"
+cp "$D/defender.conf.good" "$D/defender.conf"
+
+mv "$D/matchbox-defender-paths.conf" "$D/paths.away"
+out=$("$TOOL" check 2>&1); check "missing paths file exits 2" "$?" "2"
+echo "$out" | grep -q "FAIL.*matchbox-defender-paths.conf (paths file) is missing" && ok "missing paths file reported" || bad "missing paths file reported" "$out"
+mv "$D/paths.away" "$D/matchbox-defender-paths.conf"
 
 printf '\nsetup: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
