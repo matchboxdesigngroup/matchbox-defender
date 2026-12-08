@@ -81,6 +81,11 @@ class Out:
         if self.json_mode:
             print(json.dumps(payload, indent=2, sort_keys=True), file=self.stream)
 
+    def emit_line(self, payload):
+        """One compact JSON object per line (for streams like `analyze --json`)."""
+        if self.json_mode:
+            print(json.dumps(payload, sort_keys=True), file=self.stream)
+
     def error(self, exc, prog):
         if self.json_mode:
             payload = {"error": exc.message, "exit_code": exc.exit_code}
