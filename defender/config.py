@@ -38,8 +38,8 @@ DEFAULTS = {
                        "/robots.txt /favicon.ico /.well-known/*",
     },
     "logs": {
-        "access": "/var/log/spinupwp/*/access.log /var/log/nginx/*access.log",
-        "error": "/var/log/spinupwp/*/error.log /var/log/nginx/*error.log",
+        "access": "/var/log/spinupwp/*/access.log",
+        "error": "/var/log/spinupwp/*/error.log",
         "format": "combined",
         "host_from": "nginx",
         "host_regex": r"^(?P<host>.+?)[.-]access\.log$",

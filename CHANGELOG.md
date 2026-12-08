@@ -6,7 +6,8 @@
   as SpinupWP's trailing `"$http_x_forwarded_for"`.
 
 - Default log globs now include SpinupWP's `/var/log/spinupwp/*/access.log`
-  and `error.log` (the old `/var/log/nginx` globs are kept).
+  and `error.log`. The server-wide `/var/log/nginx` logs are no longer read
+  by default (no site owns them).
 - Default `threshold` is now 2 (was 5): a path is blocked at 2 qualifying
   responses in 60 seconds.
 - Fix: `setup` failed with `"map_hash_bucket_size" directive is duplicate`
