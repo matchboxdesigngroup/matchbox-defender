@@ -139,7 +139,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual((cfg.duration, cfg.response, cfg.max_paths), (21600, 404, 500))
         self.assertEqual((cfg.max_new_per_minute, cfg.reload_interval), (50, 10))
         self.assertEqual((cfg.recent_success_window, cfg.state_change_after), (3600, 5))
-        self.assertEqual(cfg.access, ("/var/log/nginx/*access.log",))
+        self.assertEqual(cfg.access, ("/var/log/spinupwp/*/access.log", "/var/log/nginx/*access.log"))
         self.assertEqual((cfg.format, cfg.host_from), ("combined", "nginx"))
         self.assertTrue(cfg.is_never_block("x", "/wp-admin/edit.php"))
         self.assertTrue(cfg.is_never_block("x", "/"))

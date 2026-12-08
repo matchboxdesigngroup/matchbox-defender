@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Default log globs now include SpinupWP's `/var/log/spinupwp/*/access.log`
+  and `error.log` (the old `/var/log/nginx` globs are kept).
 - Fix: `setup` failed with `"map_hash_bucket_size" directive is duplicate`
   when the server already had a `map` before conf.d. The sizes now live in
   `/etc/nginx/matchbox-defender-hash.conf`, which setup includes at the top of
