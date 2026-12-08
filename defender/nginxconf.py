@@ -6,7 +6,6 @@ file separately and expand `include` directives ourselves, starting from the
 first (main) file.
 """
 
-import fnmatch
 import os
 import re
 
@@ -91,6 +90,31 @@ def parse(text, file=None):
     return stack[0]
 
 
+def glob_match(path, pattern):
+    """Shell/nginx glob match where `*` and `?` never cross a `/` (unlike fnmatch)."""
+    regex, i = [], 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "*":
+            regex.append("[^/]*")
+        elif c == "?":
+            regex.append("[^/]")
+        elif c == "[":
+            j = pattern.find("]", i + 1)
+            if j < 0:
+                regex.append(re.escape(c))
+            else:
+                body = pattern[i + 1:j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                regex.append("[%s]" % body.replace("\\", "\\\\"))
+                i = j
+        else:
+            regex.append(re.escape(c))
+        i += 1
+    return re.fullmatch("".join(regex), path) is not None
+
+
 def resolve(path, prefix):
     if os.path.isabs(path):
         return path
@@ -116,7 +140,7 @@ def load_tree(dump_text, prefix=None):
             if d.name == "include" and d.block is None and d.args and depth < 20:
                 pattern = resolve(d.args[0], prefix)
                 for path in sorted(parsed):
-                    if fnmatch.fnmatchcase(path, pattern) or path == pattern:
+                    if glob_match(path, pattern):
                         result.extend(expand(parsed[path], depth + 1))
             elif d.block is not None:
                 result.append(Directive(d.name, d.args, expand(d.block, depth), d.file))

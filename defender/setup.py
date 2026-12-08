@@ -10,14 +10,13 @@ failure. nginx is not reloaded: an empty block list changes nothing.
 """
 
 import difflib
-import fnmatch
 import os
 import re
 
 from defender import apply, nginxgen
 from defender.common import (EXIT_NO_NGINX, EXIT_OK, EXIT_USAGE, EXIT_VALIDATION,
                              ToolError, env_path, iso, nginx_args, nginx_cmd, run, utcnow)
-from defender.nginxconf import split_dump
+from defender.nginxconf import glob_match, split_dump
 
 INCLUDE_RE = re.compile(r"^\s*include\s+([^;]+);", re.M)
 # nginx-blocklist's enforcement include; ours goes after it in the same block.
@@ -102,7 +101,7 @@ def include_covers(dump_text, target, prefix):
     """Does any include anywhere glob to `target`, however it is spelled?
     (`conf.d/*.conf`, `/etc/nginx/conf.d/*` ... all count, or conf.d would be
     parsed twice and once-only directives would fail as duplicates.)"""
-    return any(fnmatch.fnmatch(target, p) for p in include_patterns(dump_text, prefix))
+    return any(glob_match(target, p) for p in include_patterns(dump_text, prefix))
 
 
 def stream_config_files(dump_text, prefix):
@@ -113,7 +112,7 @@ def stream_config_files(dump_text, prefix):
         for name, o, c, _d, ctx in scan_blocks(body):
             if name == "stream" or "stream" in ctx:
                 patterns.extend(include_patterns(body[o:c], prefix))
-    return {path for path, _ in sections if any(fnmatch.fnmatch(path, p) for p in patterns)}
+    return {path for path, _ in sections if any(glob_match(path, p) for p in patterns)}
 
 
 def add_enforcement(text, snippet_line):
@@ -188,7 +187,7 @@ def cmd_setup(args, out):
         for path, _ in split_dump(dump):
             if path in generated or path in streams:
                 continue
-            if args.only and not any(fnmatch.fnmatch(path, g) for g in args.only):
+            if args.only and not any(glob_match(path, g) for g in args.only):
                 continue
             original = staged(path)
             if original is None:

@@ -471,6 +471,10 @@ class TestSetup(unittest.TestCase):
             self.assertTrue(setup.include_covers("http {\n    %s\n}" % inc,
                                                  "/etc/nginx/conf.d/matchbox-defender.conf",
                                                  "/etc/nginx"), inc)
+        self.assertFalse(setup.include_covers("include /etc/nginx/*.conf;",
+                                              "/etc/nginx/conf.d/x.conf", "/etc/nginx"))
+        self.assertTrue(nginxconf.glob_match("/a/b.conf", "/a/[ab].conf"))
+        self.assertFalse(nginxconf.glob_match("/a/x/b.conf", "/a/*.conf"))
         self.assertFalse(setup.include_covers("# include conf.d/*.conf;\n",
                                               "/etc/nginx/conf.d/x.conf", "/etc/nginx"))
 
