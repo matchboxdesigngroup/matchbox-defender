@@ -210,7 +210,8 @@ def enforcement_present(dump_text):
     return bool(ENFORCE_RE.search(dump_text))
 
 
-HASH_DIRECTIVE_RE = re.compile(r"(?:^|[;{}])\s*(map_hash_bucket_size|map_hash_max_size)\s+(\d+)\s*;", re.M)
+HASH_DIRECTIVE_RE = re.compile(
+    r"""(?:^|[;{}])\s*(map_hash_bucket_size|map_hash_max_size)\s+["']?(\d+)["']?\s*;""", re.M)
 
 
 def external_hash_settings(dump_text, own_path):

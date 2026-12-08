@@ -16,7 +16,7 @@ import re
 from defender import apply, nginxgen
 from defender.common import (EXIT_NO_NGINX, EXIT_OK, EXIT_USAGE, EXIT_VALIDATION,
                              ToolError, env_path, iso, nginx_args, nginx_cmd, run, utcnow)
-from defender.nginxconf import glob_match, split_dump
+from defender.nginxconf import glob_match, resolve, split_dump
 
 INCLUDE_RE = re.compile(r"^\s*include\s+([^;]+);", re.M)
 # nginx-blocklist's enforcement include; ours goes after it in the same block.
@@ -112,6 +112,20 @@ def include_covers(dump_text, target, prefix):
     return any(glob_match(target, p) for p in include_patterns(dump_text, prefix))
 
 
+def include_sources(dump_text, target, prefix):
+    """Every `include` that globs to `target` -> [(file, line, text)]. More
+    than one means nginx parses `target` twice, and its once-only directives
+    (map_hash_bucket_size) fail as duplicates."""
+    found = []
+    for path, body in split_dump(dump_text):
+        clean = re.sub(r"#[^\n]*", "", body)
+        for m in INCLUDE_RE.finditer(clean):
+            pattern = m.group(1).strip().strip("\"'")
+            if glob_match(target, resolve(pattern, prefix)):
+                found.append((path, clean.count("\n", 0, m.start(1)) + 1, m.group(0).strip()))
+    return found
+
+
 def stream_config_files(dump_text, prefix):
     """Files included from inside a `stream { }` block (where `if` is invalid)."""
     sections = split_dump(dump_text)
@@ -158,6 +172,13 @@ def cmd_setup(args, out):
                         "to edit nginx.conf blind" % code, EXIT_NO_NGINX,
                         {"nginx_T": (dump + err).strip()[-2000:]})
     prefix = conf_prefix(dump)
+    sources = include_sources(dump, map_conf, prefix)
+    if len(sources) > 1:
+        raise ToolError(
+            "%s is included %d times, so nginx would read it twice and reject it. Keep "
+            "one of these includes (the one in nginx.conf) and remove the others: %s"
+            % (map_conf, len(sources), "; ".join("%s:%d `%s`" % src for src in sources)),
+            EXIT_USAGE, {"includes": ["%s:%d" % (f, n) for f, n, _ in sources]})
     state = apply.load_state()
     blocks = state["blocks"]
     external = apply.external_hash_settings(dump, map_conf)

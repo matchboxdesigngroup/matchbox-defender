@@ -478,6 +478,19 @@ class TestSetup(unittest.TestCase):
         self.assertFalse(setup.include_covers("# include conf.d/*.conf;\n",
                                               "/etc/nginx/conf.d/x.conf", "/etc/nginx"))
 
+    def test_include_sources_finds_double_include(self):
+        target = "/etc/nginx/conf.d/matchbox-defender.conf"
+        dump = ("# configuration file /etc/nginx/nginx.conf:\nhttp {\n"
+                "    # include /etc/nginx/conf.d/old/*.conf;\n"
+                "    include /etc/nginx/conf.d/*.conf;\n    include sites-enabled/*;\n}\n"
+                "# configuration file /etc/nginx/sites-enabled/a:\n"
+                "include conf.d/*.conf;\nserver { listen 80; }\n")
+        found = setup.include_sources(dump, target, "/etc/nginx")
+        self.assertEqual([(f, n) for f, n, _ in found],
+                         [("/etc/nginx/nginx.conf", 3), ("/etc/nginx/sites-enabled/a", 1)])
+        single = dump.split("# configuration file /etc/nginx/sites-enabled")[0]
+        self.assertEqual(len(setup.include_sources(single, target, "/etc/nginx")), 1)
+
     def test_http_insert_point(self):
         text = "events {}\nhttp {\n}\n"
         self.assertEqual(text[setup.find_http_insert_point(text) - 1], "{")
