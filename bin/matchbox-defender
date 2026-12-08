@@ -2,14 +2,18 @@
 """Launcher for matchbox-defender.
 
 Finds the `defender` package next to this script (a checkout, or
-`/usr/local/lib/matchbox-defender` after install) and runs the CLI.
+`PREFIX/lib/matchbox-defender` after install) and runs the CLI.
 """
 
 import os
 import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-for candidate in (os.path.dirname(HERE), "/usr/local/lib/matchbox-defender"):
+# A checkout (bin/..), an install under any prefix (PREFIX/bin -> PREFIX/lib/...),
+# or the default location.
+for candidate in (os.path.dirname(HERE),
+                  os.path.join(os.path.dirname(HERE), "lib", "matchbox-defender"),
+                  "/usr/local/lib/matchbox-defender"):
     if os.path.isdir(os.path.join(candidate, "defender")):
         sys.path.insert(0, candidate)
         break
