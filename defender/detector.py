@@ -8,6 +8,8 @@ exactly the same code.
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
+from defender.common import parse_iso
+
 DEFAULT_MAX_KEYS = 200_000
 SAMPLE_UAS = 3
 # Hard bound on hits remembered for one key inside a window (a suppressed
@@ -87,6 +89,22 @@ class Detector:
     def set_blocked(self, blocks):
         """Replace the known block set: {(host, path): expiry_ts or None}."""
         self.blocked = dict(blocks)
+
+    def sync_from_state(self, state):
+        """Load the block set and hand-made pins from apply's state.json, so the
+        detector ignores our own responses and leaves pinned paths alone.
+        Call at startup and whenever the state may have changed."""
+        def ts(text):
+            dt = parse_iso(text)
+            return dt.timestamp() if dt else None
+        self.blocked = {(m["host"], m["path"]): ts(m.get("expires"))
+                        for m in state.get("blocks", {}).values() if "host" in m}
+        pins = {}
+        for key, until in (state.get("pins") or {}).items():
+            host, sep, path = key.partition("/")
+            if sep and ts(until) is not None:
+                pins[(host, "/" + path)] = ts(until)
+        self.pinned = pins
 
     def is_blocked(self, key, ts):
         if key not in self.blocked:
