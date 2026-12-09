@@ -8,6 +8,7 @@ read at call time, not import time, so tests can set them per case.
 
 import json
 import os
+import re
 import shlex
 import sys
 
@@ -64,6 +65,27 @@ class ToolError(Exception):
         self.detail = detail
 
 
+# Paths from access logs keep non-UTF-8 bytes as lone surrogates
+# (surrogateescape), which print() cannot encode on a UTF-8 terminal.
+_ESCAPED_BYTE = re.compile("[\udc80-\udcff]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def display(text):
+    """Make text printable: escaped raw bytes become %XX, as in a URL.
+
+    %XX is what nginx's own URI decoding undoes, so a path shown this way can be
+    pasted back into `block`/`unblock`/`test` and names the same map key. A
+    literal `%` is left as is (escaping it would also mangle prose), so a path
+    that holds both is only exact in `--json` output.
+    """
+    text = str(text)
+    if not _SURROGATE.search(text):
+        return text
+    text = _ESCAPED_BYTE.sub(lambda m: "%%%02X" % (ord(m.group()) - 0xDC00), text)
+    return _SURROGATE.sub(lambda m: "\\u%04x" % ord(m.group()), text)
+
+
 class Out:
     """Human output unless --json; --quiet silences human output only."""
 
@@ -75,11 +97,11 @@ class Out:
 
     def say(self, text):
         if not self.json_mode and not self.quiet:
-            print(text, file=self.stream)
+            print(display(text), file=self.stream)
 
     def warn(self, text):
         if not self.json_mode:
-            print(text, file=self.err)
+            print(display(text), file=self.err)
 
     def emit(self, payload):
         if self.json_mode:
@@ -97,13 +119,13 @@ class Out:
                 payload["detail"] = exc.detail
             print(json.dumps(payload, indent=2, sort_keys=True), file=self.stream)
             return
-        print("%s: %s" % (prog, exc.message), file=self.err)
+        print(display("%s: %s" % (prog, exc.message)), file=self.err)
         for key, value in sorted((exc.detail or {}).items()):
             if not value:
                 continue
             if isinstance(value, (list, tuple)):
                 value = "; ".join(str(v) for v in value)
-            print("  %s: %s" % (key, value), file=self.err)
+            print(display("  %s: %s" % (key, value)), file=self.err)
 
 
 DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
