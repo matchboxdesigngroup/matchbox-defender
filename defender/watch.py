@@ -15,7 +15,7 @@ import time
 
 from defender import apply, events, nginxgen
 from defender.accesslog import AccessLogParser, open_log
-from defender.common import EXIT_OK, ToolError, env_path, iso, parse_duration, utcnow
+from defender.common import EXIT_OK, ToolError, display, env_path, iso, parse_duration, utcnow
 from defender.config import build_site_map, load_config
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
 from defender.manual import heartbeat_path
@@ -30,7 +30,7 @@ MAX_BACKOFF = 300
 def log(level, msg, **kw):
     """One journald-friendly line on stderr."""
     extra = "".join(" %s=%s" % (k, v) for k, v in kw.items() if v is not None)
-    print("%s %s%s" % (level, msg, extra), file=sys.stderr, flush=True)
+    print(display("%s %s%s" % (level, msg, extra)), file=sys.stderr, flush=True)
 
 
 # ------------------------------------------------------------------ following

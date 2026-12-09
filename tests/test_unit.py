@@ -93,6 +93,13 @@ class TestCommon(unittest.TestCase):
         self.assertEqual(exc.exit_code, 4)
         self.assertEqual(exc.message, "nope")
 
+    def test_display_escapes_raw_bytes(self):
+        self.assertEqual(common.display("/plain/caf\u00e9"), "/plain/caf\u00e9")
+        raw = b"/a\xc0b".decode("utf-8", "surrogateescape")
+        self.assertEqual(common.display(raw), "/a%C0b")
+        self.assertEqual(common.display("x\ud800y"), "x\\ud800y")
+        self.assertEqual(common.display(7), "7")
+
 
 DUMP = """nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
 # configuration file /etc/nginx/nginx.conf:
@@ -583,6 +590,22 @@ class TestManual(unittest.TestCase):
         rows = json.loads(out)["blocks"]
         self.assertEqual([(r["path"], r["source"], r["reason"]) for r in rows], [("/y", "manual", "ops")])
         self.assertIn("No paths blocked", run_cli("list", "--host", "c.com")[1])
+
+    def test_list_non_utf8_path(self):
+        # Access logs can carry raw non-UTF-8 bytes; they reach state as lone
+        # surrogates and used to crash `list` on a strict UTF-8 stdout.
+        path = b"/wp-\xc0.php".decode("utf-8", "surrogateescape")
+        self.seed({"a.com" + path: {"host": "a.com", "path": path,
+                                     "expires": "2999-01-01T00:00:00Z", "source": "auto"}})
+        buf = io.BytesIO()
+        stdout = io.TextIOWrapper(buf, encoding="utf-8", errors="strict")
+        with contextlib.redirect_stdout(stdout):
+            code = cli.main(["list"])
+        stdout.flush()
+        self.assertEqual(code, 0)
+        self.assertIn(b"/wp-%C0.php", buf.getvalue())
+        # The shown form names the same block when pasted back.
+        self.assertTrue(json.loads(run_cli("--json", "test", "a.com", "/wp-%C0.php")[1])["blocked"])
 
     def test_test_command(self):
         far = "2999-01-01T00:00:00Z"
