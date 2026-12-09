@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: `list` (and other human output) crashed with `UnicodeEncodeError:
+  surrogates not allowed` when a blocked path held bytes that are not valid
+  UTF-8. Such bytes are now shown as `%XX`, which `unblock` and `test` accept.
+
 - `format = combined` now accepts extra fields after the combined ones, such
   as SpinupWP's trailing `"$http_x_forwarded_for"`.
 

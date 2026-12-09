@@ -75,7 +75,9 @@ def display(text):
     """Make text printable: escaped raw bytes become %XX, as in a URL.
 
     %XX is what nginx's own URI decoding undoes, so a path shown this way can be
-    pasted back into `block`/`unblock`/`test` and names the same map key.
+    pasted back into `block`/`unblock`/`test` and names the same map key. A
+    literal `%` is left as is (escaping it would also mangle prose), so a path
+    that holds both is only exact in `--json` output.
     """
     text = str(text)
     if not _SURROGATE.search(text):
