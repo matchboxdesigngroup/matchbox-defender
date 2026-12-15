@@ -378,6 +378,8 @@ class Agent:
         self.pending_collect = {}
         self.pending_digest = None
         self.pending_local = None
+        self.pending_acks = []
+        self.sync_soon = False  # e.g. to report command results right away
         self.outbox = {}
         self.stop = False
 
@@ -486,7 +488,8 @@ class Agent:
                     log("info", "dashboard reachable again")
                 self.failures = 0
                 # Catch up quickly when a full batch was sent.
-                wait = 1 if sent >= self.max_lines else self.interval
+                wait = 1 if sent >= self.max_lines or self.sync_soon else self.interval
+                self.sync_soon = False
             except Exception as exc:  # noqa: BLE001 - the loop must outlive any one sync
                 message = exc.message if isinstance(exc, ToolError) else repr(exc)
                 self.failures += 1
@@ -618,6 +621,10 @@ def _register_features():
     PAYLOAD_HOOKS.append(agentconfig.payload_hook)
     AFTER_SYNC.append(agentconfig.after_sync)
     STATUS_HOOKS.append(agentconfig.status_hook)
+    from defender import agentcommands
+    RESPONSE_HANDLERS.append(agentcommands.response_handler)
+    PAYLOAD_HOOKS.append(agentcommands.payload_hook)
+    AFTER_SYNC.append(agentcommands.after_sync)
 
 
 _register_features()

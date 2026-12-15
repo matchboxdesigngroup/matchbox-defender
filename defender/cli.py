@@ -87,6 +87,11 @@ def build_parser():
     p.add_argument("path", nargs="+")
     p.add_argument("--pin", action="store_true",
                    help="also keep the detector off these paths for block.duration")
+    p.add_argument("--reason", default="", help="free text recorded in the event log")
+    for name in ("block", "unblock", "prune"):
+        # Set by the dashboard agent so its actions are told apart in the event log.
+        parsers[name].add_argument("--source", choices=("manual", "dashboard"),
+                                   default="manual", help=argparse.SUPPRESS)
     parsers["list"].add_argument("--host", help="only this site")
     p = parsers["test"]
     p.add_argument("target", help="URL, host/path, or host (with path as a second argument)")

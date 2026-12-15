@@ -85,3 +85,5 @@ details table { margin-top: 8px; }
 dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
 dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 16px; }
+label.inline { display: inline; margin: 0; font-size: 12px; }
+label.inline input { display: inline; width: auto; margin: 0 2px 0 6px; }
