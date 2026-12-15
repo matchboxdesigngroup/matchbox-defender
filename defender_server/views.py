@@ -1,7 +1,7 @@
 """Login, logout and the overview page, plus registration of every feature."""
 
 from defender_server import auth
-from defender_server.html import Markup, csrf_field, page, render
+from defender_server.html import csrf_field, page, render
 from defender_server.web import SESSION_COOKIE, HTTPError, Response, redirect, safe_next
 
 LOGIN_FORM = """
@@ -50,11 +50,6 @@ def logout(app, req):
     return resp
 
 
-def overview(app, req):
-    return Response(page(req, "Overview", Markup(
-        "<p class=\"empty\">No agents have reported yet.</p>")))
-
-
 def not_found(app, req):
     raise HTTPError(404)
 
@@ -66,15 +61,14 @@ def register(app):
     # any POST whose Origin is another site, which covers login CSRF.
     r.add("POST", "/login", login_submit, login=False, csrf=False)
     r.add("POST", "/logout", logout)
-    r.add("GET", "/", overview)
     for module in feature_modules():
         module.register(app)
 
 
 def feature_modules():
     """Feature modules, each with register(app). Later issues add to this list."""
-    from defender_server import agents, events
-    return [agents, events]
+    from defender_server import agents, analytics, events
+    return [analytics, agents, events]
 
 
 __all__ = ["register", "csrf_field"]
