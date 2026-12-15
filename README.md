@@ -119,6 +119,7 @@ With `host_from = nginx`, each log is mapped to its site's first
 | `prune`, `flush --yes`, `apply` | maintenance |
 | `check` | health report (OK / WARN / FAIL) |
 | `config show`, `config check` | configuration |
+| `agent enroll URL TOKEN`, `agent run`, `agent status` | report to the fleet dashboard |
 
 Global flags: `--dry-run --quiet --json --force --config PATH`.
 
@@ -128,10 +129,83 @@ rolled back, 3 not root, 4 nginx missing or not wired.
 Every event is appended as JSON to `/var/log/matchbox-defender/events.log`.
 Wazuh decoder and rules are in `contrib/wazuh/`.
 
+## Fleet dashboard
+
+`matchbox-defender-server` is a web dashboard for the whole fleet: every
+server's agent, its event log, attack analytics, its configuration, and remote
+block/unblock. It runs on one separate host. Each fleet server runs
+`matchbox-defender agent`, which connects **out** to the dashboard over HTTPS,
+so fleet servers open no ports. Standard library only, SQLite storage.
+
+| Page | What it shows |
+|------|---------------|
+| Overview | agents online, paths blocked, blocks over time, top sites and paths, what needs attention |
+| Agents | each server's state, mode, version, health check, current blocks; block, unblock, prune |
+| Events | every event from every server, with filters, detail and CSV/NDJSON export |
+| Config | fleet-wide `defender.conf`, per-server overrides, versions, diffs, restore |
+| Audit | every admin action |
+
+### Install the dashboard
+
+On the dashboard host:
+
+```sh
+git clone https://github.com/matchboxdesigngroup/matchbox-defender.git
+cd matchbox-defender && sudo ./install-server.sh
+sudo -u matchbox-defender-server matchbox-defender-server user add admin
+sudo systemctl enable --now matchbox-defender-server
+```
+
+It listens on `127.0.0.1:8640`. Put nginx in front for TLS with
+`contrib/nginx/matchbox-defender-server.conf`. Settings are in
+`/etc/matchbox-defender-server/server.conf` (see `contrib/server.conf.example`).
+Back up `/var/lib/matchbox-defender-server/defender.db` (it holds users,
+agents, events and config history), for example with
+`sqlite3 defender.db ".backup backup.db"`.
+
+### Enroll a fleet server
+
+Create an enrollment token on the Agents page (or with
+`matchbox-defender-server token create --uses 10`), then on each server, after
+the normal install:
+
+```sh
+sudo matchbox-defender agent enroll https://defender.example TOKEN
+sudo systemctl enable --now matchbox-defender-agent
+```
+
+The agent syncs every 15 seconds: heartbeat, `status`, `list` and `check`
+results, and new `events.log` lines (none are lost or counted twice across
+outages or log rotation). `matchbox-defender agent status` shows the last sync.
+
+### Managed config
+
+Enrolling never touches a server's `defender.conf`. The server's current file
+is shown on its config page; to manage it, save it (or the fleet config) as
+desired and click **Manage this agent's config**. On each new version the
+agent validates it, backs up the old file to `defender.conf.prev`, reloads
+`watch`, waits for `watch` to confirm, and restores the old file if anything
+fails. The result shows on the Config page.
+
+### Security model
+
+- Admins sign in with a password (PBKDF2); sessions are server-side, cookies
+  are `HttpOnly`, `Secure`, `SameSite=Strict`; every form has a CSRF token and
+  cross-site POSTs are refused; failed logins are throttled. Only hashes of
+  passwords, session tokens, enrollment tokens and agent keys are stored.
+- Agents verify the dashboard's TLS certificate (`--ca-file` for a private CA),
+  refuse redirects, and authenticate with their own key. Revoke a key on the
+  agent's page.
+- What a compromised dashboard could do to a fleet server is limited by the
+  agent: write a `defender.conf` that passes defender's own validation, and
+  run `block`, `unblock` or `prune` with a fixed set of arguments (never
+  `--force`, `flush` or a shell). It cannot run commands or change nginx
+  beyond defender's own block map.
+
 ## Testing
 
 ```sh
-tests/run-all.sh   # unit, then integration (needs nginx, run as root)
+tests/run-all.sh   # unit (CLI, dashboard, agent), then integration (needs nginx, root)
 ```
 
 Paths and the nginx binary can be overridden with `MATCHBOX_DEFENDER_*`

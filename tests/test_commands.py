@@ -154,6 +154,14 @@ class TestLifecycle(TempEnv):
         self.assertEqual(self.ran, [])
         self.assertEqual(self.srv.db.scalar("SELECT state FROM commands"), "expired")
 
+    def test_late_result_updates_expired_command(self):
+        self.c.get("/agents/%d" % self.aid)
+        self.c.post("/agents/%d/commands/prune" % self.aid)
+        self.a.sync_once()                     # delivered and run
+        self.srv.db.execute("UPDATE commands SET state = 'expired'")
+        self.a.sync_once()                     # result arrives late
+        self.assertEqual(self.srv.db.scalar("SELECT state FROM commands"), "done")
+
     def test_crash_mid_command_is_not_rerun(self):
         self.c.get("/agents/%d" % self.aid)
         self.c.post("/agents/%d/commands/prune" % self.aid)

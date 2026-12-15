@@ -57,6 +57,23 @@ def cmd_user(args, settings):
     return 0
 
 
+def cmd_token(args, settings):
+    from defender.common import parse_duration
+    from defender_server.agents import create_token
+    db = _db(settings)
+    try:
+        ttl = parse_duration(args.ttl)
+    except ValueError as exc:
+        raise auth.AuthError(str(exc))
+    if not 60 <= ttl <= 30 * 86400:
+        raise auth.AuthError("--ttl must be between 1m and 30d")
+    if not 1 <= args.uses <= 1000:
+        raise auth.AuthError("--uses must be between 1 and 1000")
+    token = create_token(db, ttl, args.uses, args.note or "", "cli")
+    print(token)
+    return 0
+
+
 def cmd_serve(args, settings):
     from defender_server.web import App, make_server
     db = _db(settings)
@@ -90,13 +107,18 @@ def build_parser():
     u.add_argument("username", nargs="?")
     u.add_argument("--password-stdin", action="store_true",
                    help="read the password from the first line of stdin")
+    t = sub.add_parser("token", help="create an agent enrollment token (printed once)")
+    t.add_argument("action", choices=("create",))
+    t.add_argument("--ttl", default="24h", help="how long it stays valid (default 24h)")
+    t.add_argument("--uses", type=int, default=1, help="how many servers may enroll with it")
+    t.add_argument("--note", help="shown on the Agents page")
     s = sub.add_parser("serve", help="run the web server")
     s.add_argument("--listen", help="address to bind (default: server.listen)")
     s.add_argument("--port", type=int, help="port (default: server.port; 0 picks one)")
     return p
 
 
-COMMANDS = {"init": cmd_init, "user": cmd_user, "serve": cmd_serve}
+COMMANDS = {"init": cmd_init, "user": cmd_user, "token": cmd_token, "serve": cmd_serve}
 
 
 def main(argv=None):

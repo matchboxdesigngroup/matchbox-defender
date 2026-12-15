@@ -102,7 +102,9 @@ def sync_hook(app, agent, payload, response):
             output = r.get("output")
             output = output[:MAX_OUTPUT] if isinstance(output, str) else None
             db.execute("UPDATE commands SET state = ?, exit_code = ?, output = ?, finished_at = ? "
-                       "WHERE id = ? AND agent_id = ? AND state IN ('queued', 'sent')",
+                       # 'expired' too: a command handed out just before the
+                       # deadline may still report what really happened.
+                       "WHERE id = ? AND agent_id = ? AND state IN ('queued', 'sent', 'expired')",
                        ("done" if code == 0 else "failed", code, output, at, r["id"],
                         agent["id"]))
     expire(db, at)

@@ -1,0 +1,13 @@
+# /etc/matchbox-defender-server/server.conf
+# Every key is optional; the values below are the defaults.
+
+[server]
+listen = 127.0.0.1         ; keep it on loopback and put nginx (TLS) in front
+port = 8640
+database = /var/lib/matchbox-defender-server/defender.db
+secure_cookies = true      ; false only for plain-http testing on localhost
+session_lifetime = 12h
+retention_days = 90        ; events older than this (by arrival) are deleted
+trusted_proxy = 127.0.0.1 ::1   ; X-Forwarded-For/-Host are believed only from these
+agent_stale_after = 2m
+agent_offline_after = 10m
