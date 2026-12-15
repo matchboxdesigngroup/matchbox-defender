@@ -97,6 +97,19 @@ class TestEventReader(TempEnv):
         self.assertEqual([i["record"]["path"] for i in items], ["/p100", "/p101", "/p102", "/p103"])
         self.assertNotEqual(items[0]["stream"], old_stream)
 
+    def test_rotation_after_file_was_seen_empty(self):
+        os.makedirs(os.path.dirname(self.log))
+        open(self.log, "w").close()
+        r = agent.EventReader(self.log, {})
+        _, r.state = r.read_batch()
+        self.assertFalse(r.state.get("stream"))
+        write_events(self.log, 2)            # written while the dashboard was away
+        os.rename(self.log, self.log + ".1")
+        write_events(self.log, 1, start=9)
+        items, r.state = r.read_batch()
+        self.assertEqual([i["record"]["path"] for i in items], ["/p0", "/p1"])
+        self.assertTrue(all(i["stream"] for i in items))
+
     def test_rotation_without_old_file(self):
         write_events(self.log, 3)
         r = agent.EventReader(self.log, {})

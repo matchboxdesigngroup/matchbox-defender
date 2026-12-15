@@ -105,6 +105,23 @@ MIGRATIONS = [
     """
     CREATE INDEX events_received ON events(received);
     """,
+    # 4: managed configuration. A version with agent_id NULL is fleet-wide; one
+    # with an agent_id overrides it for that agent (text NULL ends the override).
+    """
+    CREATE TABLE config_versions (
+        id INTEGER PRIMARY KEY,
+        agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE,
+        text TEXT,
+        sha256 TEXT,
+        created INTEGER NOT NULL,
+        author TEXT,
+        comment TEXT
+    );
+    CREATE INDEX config_versions_agent ON config_versions(agent_id, id);
+    ALTER TABLE agents ADD COLUMN config_managed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE agents ADD COLUMN config_report TEXT;
+    ALTER TABLE agents ADD COLUMN config_local TEXT;
+    """,
 ]
 
 
