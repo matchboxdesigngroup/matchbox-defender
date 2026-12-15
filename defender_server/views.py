@@ -2,7 +2,7 @@
 
 from defender_server import auth
 from defender_server.html import Markup, csrf_field, page, render
-from defender_server.web import SESSION_COOKIE, HTTPError, Response, redirect
+from defender_server.web import SESSION_COOKIE, HTTPError, Response, redirect, safe_next
 
 LOGIN_FORM = """
 <form method="post" action="/login" class="card narrow">
@@ -17,15 +17,13 @@ LOGIN_FORM = """
 def login_form(app, req):
     if req.session:
         return redirect("/")
-    return Response(page(req, "Sign in", render(LOGIN_FORM, next=req.query.get("next", "/"))))
+    return Response(page(req, "Sign in", render(LOGIN_FORM, next=safe_next(req.query.get("next")))))
 
 
 def login_submit(app, req):
     username = req.form.get("username", "").strip()
     password = req.form.get("password", "")
-    target = req.form.get("next") or "/"
-    if not target.startswith("/") or target.startswith("//") or "\\" in target:
-        target = "/"
+    target = safe_next(req.form.get("next"))
     try:
         user = auth.authenticate(app.db, username, password, req.client_ip)
     except auth.AuthError as exc:

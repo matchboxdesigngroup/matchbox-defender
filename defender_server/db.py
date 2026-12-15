@@ -60,7 +60,7 @@ class Database:
         conn = getattr(self._local, "conn", None)
         if conn is None:
             if self.path != ":memory:":
-                os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+                _create_private(self.path)
             conn = sqlite3.connect(self.path, timeout=30, isolation_level=None,
                                    check_same_thread=False)
             conn.row_factory = sqlite3.Row
@@ -111,6 +111,19 @@ class Database:
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+def _create_private(path):
+    """Create the database file 0600 (in a 0700 directory if we make it).
+
+    SQLite gives its -wal and -shm files the main file's permissions, so the
+    password hashes and session data stay private to the service user.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(directory):
+        os.makedirs(directory, mode=0o700)
+    if not os.path.exists(path):
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
 
 
 def _statements(sql):

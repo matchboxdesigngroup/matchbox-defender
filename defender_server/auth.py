@@ -119,14 +119,23 @@ def throttled(db, ip, username):
 
 def authenticate(db, username, password, ip):
     """Return the user row, or None. Raises AuthError when throttled."""
-    if throttled(db, ip, username):
+    # Check and record the attempt (as a failure) in one write transaction
+    # before the slow hash, so parallel guesses each use up a slot.
+    with db.transaction():
+        if throttled(db, ip, username):
+            blocked = True
+        else:
+            blocked = False
+            attempt = db.execute("INSERT INTO login_attempts (ts, ip, username, ok) "
+                                 "VALUES (?, ?, ?, 0)", (now(), ip, username)).lastrowid
+    if blocked:
         audit(db, "login_throttled", username=username, ip=ip)
         raise AuthError("too many failed logins; try again in a few minutes")
     user = db.one("SELECT * FROM users WHERE username = ?", (username,))
     ok = verify_password(password, user["password_hash"] if user else _dummy_hash())
     ok = ok and user is not None and not user["disabled"]
-    db.execute("INSERT INTO login_attempts (ts, ip, username, ok) VALUES (?, ?, ?, ?)",
-               (now(), ip, username, 1 if ok else 0))
+    if ok:
+        db.execute("UPDATE login_attempts SET ok = 1 WHERE id = ?", (attempt,))
     audit(db, "login" if ok else "login_failed", username=username, ip=ip)
     return user if ok else None
 

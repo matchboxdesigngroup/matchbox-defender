@@ -92,6 +92,9 @@ def parse_settings(text, env=None):
         raise SettingsError("port: %d is out of range" % port)
     if retention < 1:
         raise SettingsError("retention_days: must be at least 1")
+    if raw["database"] in ("", ":memory:") or raw["database"].startswith("file:"):
+        # Every request thread opens its own connection, so it must be a file.
+        raise SettingsError("database: must be a file path")
     proxies = tuple(raw["trusted_proxy"].split())
     for p in proxies:
         try:

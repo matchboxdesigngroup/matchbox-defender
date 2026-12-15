@@ -30,8 +30,7 @@ def _read_password(args):
 
 def cmd_init(args, settings):
     db = _db(settings)
-    if settings.database != ":memory:":
-        os.chmod(settings.database, 0o600)
+    os.chmod(settings.database, 0o600)
     print("database %s ready (schema %d)" % (settings.database, db.version()))
     if not db.scalar("SELECT COUNT(*) FROM users"):
         print("no users yet: run `%s user add NAME`" % PROG)

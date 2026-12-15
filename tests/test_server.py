@@ -32,7 +32,7 @@ class TestSettings(unittest.TestCase):
 
     def test_rejects_unknown_and_bad(self):
         for text in ("[server]\nbogus = 1\n", "[other]\n", "[server]\nport = x\n",
-                     "[server]\ntrusted_proxy = not-an-ip\n", "[server]\nretention_days = 0\n"):
+                     "[server]\ntrusted_proxy = not-an-ip\n", "[server]\ndatabase = :memory:\n", "[server]\nretention_days = 0\n"):
             with self.assertRaises(settings.SettingsError, msg=text):
                 settings.parse_settings(text, env={})
 
@@ -109,6 +109,16 @@ class TestRouterAndProxy(unittest.TestCase):
             r.match("GET", "/agents/x")
         self.assertEqual(cm.exception.status, 404)
 
+    def test_safe_next(self):
+        for bad in ("//evil.example", "/\\evil", "/\t/evil.com", "/\r\nSet-Cookie: x=1",
+                    "/\u20ac", "http://evil", "", None):
+            self.assertEqual(web.safe_next(bad), "/", repr(bad))
+        self.assertEqual(web.safe_next("/events?agent=3&type=block"), "/events?agent=3&type=block")
+
+    def test_lenient_cookies(self):
+        self.assertEqual(web.parse_cookies('other=a b"; mds_session=TOKEN')["mds_session"], "TOKEN")
+        self.assertEqual(web.parse_cookies(""), {})
+
     def test_client_ip(self):
         trusted = ("127.0.0.1",)
         self.assertEqual(web.client_ip("10.0.0.5", "1.2.3.4", trusted), "10.0.0.5")
@@ -129,7 +139,7 @@ class TestLive(unittest.TestCase):
     def test_redirects_to_login(self):
         res = self.c.get("/")
         self.assertEqual(res.status, 303)
-        self.assertTrue(res.headers["Location"].startswith("/login?next=/"))
+        self.assertTrue(res.headers["Location"].startswith("/login?next=%2F"))
 
     def test_security_headers(self):
         res = self.c.get("/login")
@@ -212,6 +222,43 @@ class TestLive(unittest.TestCase):
         self.c.login()
         self.assertEqual(self.c.get("/nope").status, 404)
         self.assertEqual(self.c.get("/logout").status, 405)
+
+    def test_header_injection_in_next(self):
+        res = self.c.post("/login", {"username": "admin", "password": PASSWORD,
+                                     "next": "/\r\nSet-Cookie: mds_session=x"}, csrf=False)
+        self.assertEqual(res.headers["Location"], "/")
+        self.assertEqual(len(res.headers.get_all("Set-Cookie")), 1)
+
+    def test_throttle_counts_parallel_attempts(self):
+        import threading
+        from defender_server import auth as a
+        results = []
+
+        def guess():
+            try:
+                results.append(a.authenticate(self.srv.db, "admin", "wrong", "9.9.9.9"))
+            except a.AuthError:
+                results.append("throttled")
+        threads = [threading.Thread(target=guess) for _ in range(a.THROTTLE_PER_USER + 5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(results.count("throttled"), 5)
+
+    def test_chunked_refused(self):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.httpd.server_port, timeout=5)
+        conn.putrequest("POST", "/login")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        conn.send(b"0\r\n\r\n")
+        self.assertEqual(conn.getresponse().status, 411)
+        conn.close()
+
+    def test_db_file_private(self):
+        mode = os.stat(self.srv.settings.database).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
 
     def test_body_limit(self):
         res = self.c.request("POST", "/login", data={"x": "a" * (web.MAX_BODY + 10)})

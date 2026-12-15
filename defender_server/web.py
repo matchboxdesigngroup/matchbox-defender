@@ -6,7 +6,6 @@ the session's CSRF token (agent API routes authenticate with a bearer key
 instead and are exempt).
 """
 
-import http.cookies
 import ipaddress
 import json
 import os
@@ -58,12 +57,7 @@ class Request:
         self.session = None
         self.session_token = None
         self._form = None
-        cookie = http.cookies.SimpleCookie()
-        try:
-            cookie.load(headers.get("Cookie", ""))
-        except http.cookies.CookieError:
-            pass
-        self.cookies = {k: m.value for k, m in cookie.items()}
+        self.cookies = parse_cookies(headers.get("Cookie", ""))
 
     @property
     def form(self):
@@ -199,12 +193,32 @@ class App:
         return resp
 
 
+_SAFE_TARGET = re.compile(r"^/(?![/\\])[A-Za-z0-9/_.~%?=&+:@,;!*'()-]*$")
+
+
+def safe_next(target):
+    """A same-site path to redirect to after login, or '/'.
+
+    Only printable ASCII path characters pass, so nothing can break out of the
+    Location header or be read by a browser as another host (//x, /\\x, tabs).
+    """
+    target = target or "/"
+    return target if _SAFE_TARGET.match(target) and len(target) <= 2000 else "/"
+
+
 def _safe_next(path):
-    """Only same-site absolute paths may be redirect targets after login."""
     from urllib.parse import quote
-    if not path.startswith("/") or path.startswith("//"):
-        return "/"
-    return quote(path, safe="/")
+    return quote(safe_next(path), safe="")
+
+
+def parse_cookies(header):
+    """Lenient Cookie header parsing: one bad cookie must not hide the others."""
+    cookies = {}
+    for part in header.split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name and name not in cookies:
+            cookies[name] = value.strip().strip('"')
+    return cookies
 
 
 def client_ip(peer, forwarded, trusted):
@@ -233,6 +247,12 @@ def make_handler(app):
         def _serve(self):
             ip = client_ip(self.client_address[0], self.headers.get("X-Forwarded-For"),
                            app.settings.trusted_proxy)
+            if self.headers.get("Transfer-Encoding"):
+                # Only Content-Length bodies are read; anything else would leave
+                # unread bytes on a keep-alive connection.
+                self.close_connection = True
+                return self._send(Response(b"chunked bodies are not supported", 411,
+                                           "text/plain"))
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
