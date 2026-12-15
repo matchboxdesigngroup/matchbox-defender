@@ -261,8 +261,15 @@ class TestLive(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
     def test_body_limit(self):
-        res = self.c.request("POST", "/login", data={"x": "a" * (web.MAX_BODY + 10)})
-        self.assertEqual(res.status, 413)
+        # Only the headers are sent: the server must answer from Content-Length
+        # alone, without reading (or waiting for) the body.
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.httpd.server_port, timeout=5)
+        conn.putrequest("POST", "/login")
+        conn.putheader("Content-Length", str(web.MAX_BODY + 10))
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 413)
+        conn.close()
 
 
 class TestCli(unittest.TestCase):
