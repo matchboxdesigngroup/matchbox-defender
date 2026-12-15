@@ -121,6 +121,7 @@ def throttled(db, ip, username):
 
 def authenticate(db, username, password, ip):
     """Return the user row, or None. Raises AuthError when throttled."""
+    username = (username or "")[:64]  # longer names never exist; keep rows small
     # Check and record the attempt (as a failure) in one write transaction
     # before the slow hash, so parallel guesses each use up a slot.
     with db.transaction():
@@ -131,7 +132,11 @@ def authenticate(db, username, password, ip):
             attempt = db.execute("INSERT INTO login_attempts (ts, ip, username, ok) "
                                  "VALUES (?, ?, ?, 0)", (now(), ip, username)).lastrowid
     if blocked:
-        audit(db, "login_throttled", username=username, ip=ip)
+        # One audit row per IP per minute while throttled, not one per request.
+        recent = db.scalar("SELECT 1 FROM audit WHERE action = 'login_throttled' AND ip = ? "
+                           "AND ts >= ?", (ip, now() - 60))
+        if not recent:
+            audit(db, "login_throttled", username=username, ip=ip)
         raise AuthError("too many failed logins; try again in a few minutes")
     user = db.one("SELECT * FROM users WHERE username = ?", (username,))
     ok = verify_password(password, user["password_hash"] if user else _dummy_hash())
@@ -171,7 +176,11 @@ def csrf_ok(session, submitted):
         session["csrf"].encode(), str(submitted).encode())
 
 
+AUDIT_KEEP_DAYS = 365
+
+
 def prune(db):
-    """Drop expired sessions and old login attempts."""
+    """Drop expired sessions, old login attempts and audit rows older than a year."""
+    db.execute("DELETE FROM audit WHERE ts < ?", (now() - AUDIT_KEEP_DAYS * 86400,))
     db.execute("DELETE FROM sessions WHERE expires <= ?", (now(),))
     db.execute("DELETE FROM login_attempts WHERE ts < ?", (now() - 7 * 86400,))

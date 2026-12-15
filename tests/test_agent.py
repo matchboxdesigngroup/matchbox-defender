@@ -285,7 +285,7 @@ class TestAgentAgainstDashboard(TempEnv):
         clock[0] += agent.BLOCKS_EVERY + 1
         a.sync_once()
         self.assertEqual(sent, [True, False, True, True])
-        self.assertEqual(self.srv.db.scalar("SELECT blocked_count FROM agents"), 0)
+        self.assertEqual(self.srv.db.scalar("SELECT blocks_json FROM agents"), "[]")
 
     def test_413_shrinks_batches(self):
         a = agent.Agent(self.enroll(), collectors=STUB_COLLECTORS)
@@ -294,6 +294,21 @@ class TestAgentAgainstDashboard(TempEnv):
             with self.assertRaises(ToolError):
                 a.sync_once()
         self.assertEqual(a.max_lines, agent.MAX_BATCH_LINES // 2)
+
+    def test_enroll_stores_absolute_ca_file(self):
+        from defender.cli import main
+        ca = os.path.join(self.tmp, "ca.pem")
+        open(ca, "w").close()
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            self.assertEqual(main(["--quiet", "agent", "enroll", self.srv.url, self.token,
+                                   "--ca-file", "missing.pem"]), 1)
+            self.assertEqual(main(["--quiet", "agent", "enroll", self.srv.url, self.token,
+                                   "--ca-file", "ca.pem"]), 0)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(agent.load_agent_conf()["ca_file"], ca)
 
     def test_enroll_dry_run_uses_no_token(self):
         from defender.cli import main

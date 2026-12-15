@@ -225,6 +225,16 @@ class TestLive(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_throttled_audit_is_rate_limited_and_short(self):
+        for _ in range(auth.THROTTLE_PER_IP + 10):
+            try:
+                auth.authenticate(self.srv.db, "x" * 100000, "wrong", "7.7.7.7")
+            except auth.AuthError:
+                pass
+        self.assertEqual(self.srv.db.scalar(
+            "SELECT COUNT(*) FROM audit WHERE action = 'login_throttled'"), 1)
+        self.assertLessEqual(self.srv.db.scalar("SELECT MAX(LENGTH(username)) FROM audit"), 64)
+
     def test_csrf_required(self):
         self.c.login()
         self.assertEqual(self.c.post("/logout", {"csrf": "wrong"}).status, 403)

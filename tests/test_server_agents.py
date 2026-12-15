@@ -231,7 +231,25 @@ class TestPages(AgentApiBase):
         body = self.enroll().json()
         self.sync(body["agent_key"], {"events": [event(0, ts="2001-01-01T00:00:00Z"), event(1, ts=None)]})
         maintenance.run_once(self.srv.app)
+        # Pruned by arrival: an old backlog that just arrived is kept.
+        self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM events"), 2)
+        self.srv.db.execute("UPDATE events SET received = 1000 WHERE seq = 0")
+        maintenance.run_once(self.srv.app)
         self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM events"), 1)
+
+    def test_future_timestamps_clamped_and_count_from_status(self):
+        body = self.enroll().json()
+        self.sync(body["agent_key"], {"events": [event(0, ts="2099-01-01T00:00:00Z")],
+                                      "status": {"count": 8000},
+                                      "blocks": [{"host": "a", "path": "/x"}]})
+        self.assertLessEqual(self.srv.db.scalar("SELECT ts FROM events"), int(time.time()))
+        self.assertEqual(self.srv.db.scalar("SELECT blocked_count FROM agents"), 8000)
+
+    def test_enroll_command_uses_forwarded_host(self):
+        self.c.login()
+        self.c.post("/agents/tokens", {"ttl": "1h", "uses": "1"})
+        res = self.c.get("/agents", headers={"X-Forwarded-Host": "dash.example"})
+        self.assertIn("agent enroll http://dash.example mdt_", res.text)
 
     def test_pages_need_login(self):
         self.assertEqual(self.c.get("/agents").status, 303)
