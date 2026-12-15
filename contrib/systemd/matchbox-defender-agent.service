@@ -1,0 +1,30 @@
+[Unit]
+Description=Matchbox Defender agent: report to the fleet dashboard
+Documentation=https://github.com/matchboxdesigngroup/matchbox-defender
+After=network-online.target matchbox-defender.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Enroll first: matchbox-defender agent enroll https://DASHBOARD TOKEN
+ExecStart=/usr/local/bin/matchbox-defender agent run
+Restart=always
+RestartSec=10
+# Root, like `watch`: it reads defender's state and, when the dashboard asks,
+# runs block/unblock and rewrites defender.conf.
+User=root
+ProtectSystem=full
+ReadWritePaths=/etc/nginx /etc/matchbox-defender /var/lib/matchbox-defender /var/log/matchbox-defender /run
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+StateDirectory=matchbox-defender
+LogsDirectory=matchbox-defender
+
+[Install]
+WantedBy=multi-user.target

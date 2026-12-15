@@ -53,6 +53,7 @@ class Request:
         self.headers = headers
         self.body = body
         self.client_ip = client_ip
+        self.via_trusted_proxy = False
         self.params = {}
         self.session = None
         self.session_token = None
@@ -148,6 +149,7 @@ class App:
         self.settings = settings
         self.db = db
         self.router = Router()
+        self.log_requests = True
         from defender_server import views
         views.register(self)
 
@@ -223,21 +225,23 @@ def parse_cookies(header):
     return cookies
 
 
+def is_trusted(addr, trusted):
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return any(ip in ipaddress.ip_network(t, strict=False) for t in trusted)
+
+
 def client_ip(peer, forwarded, trusted):
     """The peer address, or the last untrusted X-Forwarded-For hop behind a trusted proxy."""
-    def is_trusted(addr):
-        try:
-            ip = ipaddress.ip_address(addr)
-        except ValueError:
-            return False
-        ip = getattr(ip, "ipv4_mapped", None) or ip
-        return any(ip in ipaddress.ip_network(t, strict=False) for t in trusted)
     peer = unmap(peer)
-    if not forwarded or not is_trusted(peer):
+    if not forwarded or not is_trusted(peer, trusted):
         return peer
     hops = [h.strip() for h in forwarded.split(",") if h.strip()]
     for hop in reversed(hops):
-        if not is_trusted(hop):
+        if not is_trusted(hop, trusted):
             return hop
     return hops[0] if hops else peer
 
@@ -260,8 +264,11 @@ def same_origin(req):
     origin = req.headers.get("Origin")
     if not origin:
         return True
-    host = req.headers.get("Host", "")
-    return urlsplit(origin).netloc == host
+    hosts = {req.headers.get("Host", "")}
+    if req.via_trusted_proxy and req.headers.get("X-Forwarded-Host"):
+        # nginx without `proxy_set_header Host $host` sends its upstream address.
+        hosts.add(req.headers["X-Forwarded-Host"].split(",")[0].strip())
+    return urlsplit(origin).netloc in hosts
 
 
 def make_handler(app):
@@ -292,11 +299,15 @@ def make_handler(app):
                 return self._send(resp)
             body = self.rfile.read(length) if length else b""
             req = Request(self.command, self.path, self.headers, body, ip)
+            req.via_trusted_proxy = is_trusted(self.client_address[0], app.settings.trusted_proxy)
             try:
                 resp = app.handle(req)
             except Exception:  # noqa: BLE001 - never leak a traceback to the client
                 traceback.print_exc(file=sys.stderr)
                 resp = app.error(req, 500, "")
+            finally:
+                # One thread per connection: its database handle goes with it.
+                app.db.close()
             self._send(resp, head=self.command == "HEAD")
 
         def _send(self, resp, head=False):
@@ -315,7 +326,8 @@ def make_handler(app):
         do_GET = do_POST = do_HEAD = _serve
 
         def log_message(self, fmt, *args):
-            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+            if app.log_requests:
+                sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
     return Handler
 

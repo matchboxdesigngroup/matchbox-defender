@@ -37,6 +37,8 @@ PATH_DEFAULTS = {
     "STATE_DIR": "/var/lib/matchbox-defender",
     "LOG_DIR": "/var/log/nginx",
     "EVENT_LOG": "/var/log/matchbox-defender/events.log",
+    # Dashboard enrollment: URL and this agent's key (mode 0600).
+    "AGENT_CONF": "/etc/matchbox-defender/agent.json",
     "NGINX_BIN": "nginx",
 }
 

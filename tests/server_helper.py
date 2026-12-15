@@ -40,6 +40,7 @@ class LiveServer:
         self.db = Database(self.settings.database)
         self.db.migrate()
         self.app = App(self.settings, self.db)
+        self.app.log_requests = False
         self.httpd = make_server(self.app, "127.0.0.1", 0)
         self.url = "http://127.0.0.1:%d" % self.httpd.server_port
         self.thread = threading.Thread(target=self.httpd.serve_forever,

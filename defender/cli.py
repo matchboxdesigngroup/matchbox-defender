@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from defender import __version__, analyze, apply, check, config, manual, setup, watch
+from defender import __version__, agent, analyze, apply, check, config, manual, setup, watch
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -23,6 +23,7 @@ SUBCOMMANDS = [
     ("check", "diagnostics"),
     ("setup", "create the nginx files and wire them in"),
     ("config", "show or validate the defender config"),
+    ("agent", "report to the fleet dashboard (enroll, run, status)"),
 ]
 
 
@@ -92,6 +93,7 @@ def build_parser():
     p.add_argument("path", nargs="?")
     analyze.add_arguments(parsers["analyze"])
     watch.add_arguments(parsers["watch"])
+    agent.add_arguments(parsers["agent"], add_global_flags)
     parsers["flush"].add_argument("--yes", action="store_true", help="confirm")
     parsers["config"].add_argument("action", choices=("show", "check"),
                                    help="show the effective config, or validate it")
@@ -111,6 +113,7 @@ COMMANDS["setup"] = setup.cmd_setup
 COMMANDS["check"] = check.cmd_check
 COMMANDS["analyze"] = analyze.cmd_analyze
 COMMANDS["watch"] = watch.cmd_watch
+COMMANDS["agent"] = agent.cmd_agent
 for _name in ("block", "unblock", "list", "test", "prune", "flush", "status"):
     COMMANDS[_name] = getattr(manual, "cmd_" + _name)
 for _name, _aliases in ALIASES.items():
