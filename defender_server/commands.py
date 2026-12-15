@@ -22,7 +22,8 @@ TTLS = ("", "30m", "1h", "6h", "24h", "7d", "30d")
 EXPIRE_AFTER = 3600   # queued but never picked up
 RESEND_AFTER = 120    # sent, no result yet
 MAX_OUTPUT = 8000
-HOST_RE = re.compile(r"^(?:_|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)$")
+# server_name values: letters, digits, '.', '-', '_' (never a leading '-').
+HOST_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 AUDIT_PAGE = 100
 
@@ -39,9 +40,10 @@ def check_host(host):
 
 
 def check_path(path):
-    path = (path or "").strip()
-    if not path.startswith("/") or len(path) > 2000 or CONTROL.search(path) or " " in path:
-        raise CommandError("path must start with / and contain no spaces or control characters")
+    # Not stripped: nginx's $uri is decoded, so a blocked path may hold spaces.
+    path = path or ""
+    if not path.startswith("/") or len(path) > 4096 or CONTROL.search(path):
+        raise CommandError("path must start with / and contain no control characters")
     return path
 
 
@@ -80,9 +82,10 @@ def queue(db, agent, action, args, username, ip):
 
 
 def expire(db, at=None):
+    """Commands older than EXPIRE_AFTER with no result are never (re)sent."""
     at = at or now()
     db.execute("UPDATE commands SET state = 'expired', finished_at = ? "
-               "WHERE state = 'queued' AND created < ?", (at, at - EXPIRE_AFTER))
+               "WHERE state IN ('queued', 'sent') AND created < ?", (at, at - EXPIRE_AFTER))
 
 
 # --------------------------------------------------------------- sync hook
@@ -153,7 +156,7 @@ def detail_section(app, req, agent):
 
 def _summary(row):
     if row["output"] is None:
-        return "" if row["state"] != "expired" else "agent did not pick it up within 1h"
+        return "" if row["state"] != "expired" else "no result from the agent within 1h"
     try:
         data = json.loads(row["output"])
     except ValueError:

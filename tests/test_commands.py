@@ -26,7 +26,7 @@ class TestBuildArgs(unittest.TestCase):
 
     def test_refusals(self):
         bad = [{"host": "-rf", "path": "/x"}, {"host": "a b", "path": "/x"},
-               {"host": "a.example", "path": "x"}, {"host": "a.example", "path": "/a b"},
+               {"host": "a.example", "path": "x"}, {"host": "a.example", "path": "/a\tb"},
                {"host": "a.example", "path": "/a\nb"}, {"host": "a..b", "path": "/x"},
                {"host": "a.example", "path": "/x", "ttl": "99y"}, {"host": "", "path": "/x"}]
         for form in bad:
@@ -34,6 +34,11 @@ class TestBuildArgs(unittest.TestCase):
                 commands.build_args("block", form, "u")
         with self.assertRaises(commands.CommandError):
             commands.build_args("flush", {}, "u")
+
+    def test_real_keys_accepted(self):
+        args = commands.build_args("unblock", {"host": "my_site.example", "path": "/old file.php"},
+                                   "u")
+        self.assertEqual(args[:2], ["my_site.example", "/old file.php"])
 
     def test_reason_control_chars(self):
         args = commands.build_args("block", {"host": "a.example", "path": "/x",
@@ -139,6 +144,30 @@ class TestLifecycle(TempEnv):
         self.a.sync_once()
         self.assertEqual(len(self.ran), 1)
         self.assertEqual(self.srv.db.scalar("SELECT state FROM commands"), "done")
+
+    def test_sent_but_unanswered_expires(self):
+        self.c.get("/agents/%d" % self.aid)
+        self.c.post("/agents/%d/commands/prune" % self.aid)
+        self.srv.db.execute("UPDATE commands SET state = 'sent', sent_at = 1, created = created - ?",
+                            (commands.EXPIRE_AFTER + 1,))
+        self.a.sync_once()
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.srv.db.scalar("SELECT state FROM commands"), "expired")
+
+    def test_crash_mid_command_is_not_rerun(self):
+        self.c.get("/agents/%d" % self.aid)
+        self.c.post("/agents/%d/commands/prune" % self.aid)
+        with mock.patch.object(agent, "run_cli_json", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.a.sync_once()
+        restarted = agent.Agent(agent.load_agent_conf(), collectors=STUB_COLLECTORS)
+        self.srv.db.execute("UPDATE commands SET sent_at = sent_at - 1000")
+        restarted.sync_once()
+        restarted.sync_once()
+        self.assertEqual(self.ran, [])
+        row = self.srv.db.one("SELECT * FROM commands")
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("not re-run", row["output"])
 
     def test_expiry(self):
         self.c.get("/agents/%d" % self.aid)

@@ -74,7 +74,13 @@ def response_handler(agent, response):
             continue
         key = str(cmd["id"])
         if key not in store["done"]:
+            # Recorded before it runs: if the agent dies mid-command, the id is
+            # reported as interrupted rather than run a second time.
+            store["done"][key] = {"id": cmd["id"], "exit_code": 1, "output": json.dumps(
+                {"error": "the agent stopped while running this command; not re-run"})}
+            agent.save_state()
             store["done"][key] = run_command(cmd)
+            agent.save_state()
             agent.sync_soon = True
         if key not in store["unacked"]:
             store["unacked"].append(key)
