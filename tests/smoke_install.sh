@@ -26,3 +26,4 @@ matchbox-defender unblock _ /index.nginx-debian.html
 sleep 1
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/index.nginx-debian.html)" = 200 ]
 echo "smoke install: ok"
+tests/smoke_dashboard.sh

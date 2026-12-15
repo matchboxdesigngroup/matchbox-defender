@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Fleet dashboard** (`matchbox-defender-server`): a web UI and API for every
+  server's defender. Overview analytics, agents with health and current blocks,
+  a filterable event log with export, fleet and per-server config management
+  with versions and rollback, remote block/unblock/prune, and an audit log.
+  Installed with `install-server.sh`; see "Fleet dashboard" in the README.
+- **`matchbox-defender agent`** (`enroll`, `run`, `status`) and the
+  `matchbox-defender-agent` systemd unit: reports to the dashboard and applies
+  its managed config and commands.
+- `block`, `unblock` and `prune` accept `--source dashboard` (set by the
+  agent); `unblock` accepts `--reason`.
+
 - Fix: `list` (and other human output) crashed with `UnicodeEncodeError:
   surrogates not allowed` when a blocked path held bytes that are not valid
   UTF-8. Such bytes are now shown as `%XX`, which `unblock` and `test` accept.

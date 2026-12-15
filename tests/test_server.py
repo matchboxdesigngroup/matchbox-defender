@@ -352,6 +352,17 @@ class TestCli(unittest.TestCase):
                 code, out, _ = self.run_cli("user", "list")
                 self.assertEqual(out.strip(), "alice")
 
+    def test_token_create(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"MATCHBOX_DEFENDER_SERVER_DATABASE": os.path.join(tmp, "d.db"),
+                   "MATCHBOX_DEFENDER_SERVER_CONFIG": os.path.join(tmp, "none.conf")}
+            with mock.patch.dict(os.environ, env):
+                code, out, _ = self.run_cli("token", "create", "--ttl", "1h", "--uses", "5")
+                self.assertEqual(code, 0)
+                self.assertTrue(out.strip().startswith("mdt_"))
+                self.assertEqual(self.run_cli("token", "create", "--ttl", "90d")[0], 1)
+                self.assertEqual(self.run_cli("token", "create", "--uses", "0")[0], 1)
+
     def test_launcher(self):
         res = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "matchbox-defender-server"),
                               "--help"], capture_output=True, text=True)

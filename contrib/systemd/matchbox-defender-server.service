@@ -1,0 +1,41 @@
+[Unit]
+Description=Matchbox Defender dashboard (fleet web UI and agent API)
+Documentation=https://github.com/matchboxdesigngroup/matchbox-defender
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/matchbox-defender-server serve
+Restart=on-failure
+RestartSec=5
+# An unprivileged system user created by install-server.sh. It owns only the
+# database directory; the dashboard never touches nginx or any fleet server.
+User=matchbox-defender-server
+Group=matchbox-defender-server
+StateDirectory=matchbox-defender-server
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
