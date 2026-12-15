@@ -220,7 +220,10 @@ class EventReader:
                 rst = None
             if (rst is not None and state.get("ino") == rst.st_ino
                     and rst.st_size > state.get("offset", 0)):
-                items, offset = self._read(rotated, state["stream"], state["offset"],
+                if not state.get("stream"):
+                    # Last seen empty: its identity comes from its first line now.
+                    state["stream"] = stream_id(rotated, rst)
+                items, offset = self._read(rotated, state["stream"], state.get("offset", 0),
                                            max_lines, max_bytes)
                 if state["offset"] < offset < rst.st_size:
                     return items, dict(state, offset=offset)

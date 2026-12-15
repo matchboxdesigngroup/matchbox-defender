@@ -169,12 +169,12 @@ class TestApplier(TempEnv):
             self.assertEqual(fh.read(), "# hand tuned\n")
 
     def test_same_version_not_reapplied(self):
+        calls = []
         ap = self.applier()
         ap.handle(self.desired(GOOD))
-        with open(self.conf, "w") as fh:
-            fh.write("# changed by hand\n")
-        ap.handle(self.desired(GOOD))
-        self.assertEqual(self.read(), "# changed by hand\n")
+        with mock.patch.object(agentconfig, "write_file", side_effect=calls.append):
+            ap.handle(self.desired(GOOD))
+        self.assertEqual(calls, [])
 
     def test_invalid_rejected_file_untouched(self):
         self.applier().handle(self.desired(BAD))
@@ -201,12 +201,31 @@ class TestApplier(TempEnv):
         self.assertEqual(self.read(), "# hand tuned\n")
         self.assertIn("did not confirm", self.fa.state["config"]["error"])
 
-    def test_failed_version_not_retried_but_next_is(self):
+    def test_transient_failure_retried_later(self):
         self.applier(reload_cmd=["false"]).handle(self.desired(GOOD))
         self.applier().handle(self.desired(GOOD))
+        self.assertEqual(self.read(), "# hand tuned\n")  # not on the very next sync
+        self.fa.state["config"]["tried"] -= agentconfig.RETRY_AFTER + 1
+        self.applier().handle(self.desired(GOOD))
+        self.assertEqual(self.read(), GOOD)
+        self.assertEqual(self.fa.state["config"]["status"], "applied")
+
+    def test_invalid_version_never_retried_but_next_is(self):
+        self.applier().handle(self.desired(BAD))
+        self.fa.state["config"]["tried"] -= agentconfig.RETRY_AFTER + 1
+        self.applier().handle(self.desired(BAD))
         self.assertEqual(self.read(), "# hand tuned\n")
         self.applier().handle(self.desired(GOOD2, version=2))
         self.assertEqual(self.read(), GOOD2)
+
+    def test_drift_is_corrected(self):
+        ap = self.applier()
+        ap.handle(self.desired(GOOD))
+        with open(self.conf, "w") as fh:
+            fh.write("# edited by hand while managed\n")
+        ap.handle(self.desired(GOOD))
+        self.assertEqual(self.read(), GOOD)
+        self.assertIn("re-applied", self.fa.state["config"]["note"])
 
     def test_watch_not_running(self):
         self.applier(reload_cmd=["false"], active=False).handle(self.desired(GOOD))

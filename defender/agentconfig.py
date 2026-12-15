@@ -22,6 +22,8 @@ from defender.common import env_path, iso, run, utcnow
 from defender.config import ConfigError, parse_config
 
 RELOAD_TIMEOUT = 15
+# A failed write or reload is tried again after this long (invalid text is not).
+RETRY_AFTER = 600
 MAX_LOCAL = 64 * 1024
 DEFAULT_RELOAD = ["systemctl", "reload", "matchbox-defender"]
 DEFAULT_IS_ACTIVE = ["systemctl", "is-active", "--quiet", "matchbox-defender"]
@@ -80,9 +82,10 @@ class Applier:
     def path(self):
         return env_path("CONFIG")
 
-    def report(self, version, digest, status, error=None, note=None):
+    def report(self, version, digest, status, error=None, note=None, permanent=False):
         self.agent.state["config"] = {"version": version, "sha256": digest, "status": status,
-                                      "error": error, "note": note, "at": iso(utcnow())}
+                                      "error": error, "note": note, "at": iso(utcnow()),
+                                      "permanent": permanent, "tried": time.time()}
         self.agent.save_state()
 
     def handle(self, desired):
@@ -92,17 +95,26 @@ class Applier:
         version, text = desired.get("version"), desired["text"]
         digest = sha256(text)
         if desired.get("sha256") and desired["sha256"] != digest:
-            return self.report(version, digest, "failed", "checksum mismatch in transit")
+            return self.report(version, digest, "failed", "checksum mismatch in transit",
+                               permanent=True)
         last = self.agent.state.get("config") or {}
+        current = read_file(self.path)
         if last.get("version") == version and last.get("sha256") == digest:
-            return  # applied, or failed: a failed version is not retried until it changes
+            if last.get("status") == "applied" and current == text:
+                return
+            if last.get("status") == "failed" and last.get("permanent"):
+                return  # invalid text is not retried until a new version arrives
+            if last.get("status") == "failed" and \
+                    time.time() - last.get("tried", 0) < RETRY_AFTER:
+                return  # a transient failure is retried, but not on every sync
         try:
             parse_config(text, "<dashboard v%s>" % version)
         except ConfigError as exc:
-            return self.report(version, digest, "failed", "invalid: " + "; ".join(exc.errors))
-        current = read_file(self.path)
+            return self.report(version, digest, "failed", "invalid: " + "; ".join(exc.errors),
+                               permanent=True)
         if current == text:
             return self.report(version, digest, "applied", note="file already matched")
+        drifted = last.get("version") == version and last.get("status") == "applied"
         backup = self.path + ".prev"
         try:
             if current is not None:
@@ -119,7 +131,8 @@ class Applier:
         if error:
             self._restore(current, backup, reload=True)
             return self.report(version, digest, "failed", error + "; previous config restored")
-        self.report(version, digest, "applied")
+        self.report(version, digest, "applied",
+                    note="re-applied: the file had been changed on the server" if drifted else None)
 
     def _reload_and_confirm(self):
         offset = _event_log_size()
