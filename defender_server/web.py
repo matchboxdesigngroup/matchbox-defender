@@ -163,6 +163,8 @@ class App:
                 if req.path.startswith("/api/"):
                     raise HTTPError(401, "login required")
                 return redirect("/login?next=" + _safe_next(req.path))
+            if req.method == "POST" and not req.path.startswith("/api/") and not same_origin(req):
+                raise HTTPError(403, "cross-site request refused")
             if req.method == "POST" and csrf and login:
                 if not auth.csrf_ok(req.session, req.form.get("csrf")):
                     raise HTTPError(403, "invalid or missing CSRF token; reload the page")
@@ -228,7 +230,9 @@ def client_ip(peer, forwarded, trusted):
             ip = ipaddress.ip_address(addr)
         except ValueError:
             return False
+        ip = getattr(ip, "ipv4_mapped", None) or ip
         return any(ip in ipaddress.ip_network(t, strict=False) for t in trusted)
+    peer = unmap(peer)
     if not forwarded or not is_trusted(peer):
         return peer
     hops = [h.strip() for h in forwarded.split(",") if h.strip()]
@@ -236,6 +240,28 @@ def client_ip(peer, forwarded, trusted):
         if not is_trusted(hop):
             return hop
     return hops[0] if hops else peer
+
+
+def unmap(addr):
+    """'::ffff:127.0.0.1' (a dual-stack socket) -> '127.0.0.1'."""
+    try:
+        mapped = ipaddress.ip_address(addr).ipv4_mapped
+    except (ValueError, AttributeError):
+        return addr
+    return str(mapped) if mapped else addr
+
+
+def same_origin(req):
+    """False if the browser says this request came from another site.
+
+    Browsers send Origin on every cross-site POST, so this covers forms that
+    cannot carry a session CSRF token yet (the login form).
+    """
+    origin = req.headers.get("Origin")
+    if not origin:
+        return True
+    host = req.headers.get("Host", "")
+    return urlsplit(origin).netloc == host
 
 
 def make_handler(app):

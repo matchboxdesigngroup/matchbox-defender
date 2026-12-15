@@ -168,7 +168,7 @@ def sync(app, agent, payload, ip):
     check = payload.get("check") if isinstance(payload.get("check"), dict) else None
     worst = None
     if check is not None:
-        states = {f.get("status") for f in check.get("findings", []) if isinstance(f, dict)}
+        states = {f.get("status") for f in as_list(check.get("findings")) if isinstance(f, dict)}
         worst = "fail" if "fail" in states else "warn" if "warn" in states else "ok"
     stored = store_events(app.db, agent["id"], events)
     app.db.execute(
@@ -229,15 +229,31 @@ def state_badge(state):
 
 
 def loads(text, default):
+    """Stored agent JSON, or `default` if it is missing or not the same type."""
     try:
-        return json.loads(text) if text else default
+        value = json.loads(text) if text else default
     except ValueError:
         return default
+    return value if isinstance(value, type(default)) else default
+
+
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+
+def as_text(value, default="-"):
+    """Agent-supplied scalar for display; anything else shows as `default`."""
+    if value is None or isinstance(value, (dict, list)):
+        return default
+    return str(value)
 
 
 def agent_mode(row):
-    mode = loads(row["status_json"], {}).get("mode") if row["status_json"] else None
-    return mode or "unknown"
+    return as_text(loads(row["status_json"], {}).get("mode"), "unknown")
 
 
 def agents_page(app, req, flash=None, token=None):
@@ -249,7 +265,7 @@ def agents_page(app, req, flash=None, token=None):
           state_badge(agent_state(app.settings, r, t)),
           html.ago(r["last_seen"], t), r["version"] or "-", agent_mode(r),
           r["blocked_count"],
-          len(loads(r["status_json"], {}).get("per_host") or {}),
+          len(as_dict(loads(r["status_json"], {}).get("per_host"))),
           check_badge(r["check_worst"])] for r in rows],
         empty="No agents yet. Create an enrollment token below and run the command on a server.")
     body += tag("h2", "Enroll a server")
@@ -269,7 +285,7 @@ def agents_page(app, req, flash=None, token=None):
 
 
 def check_badge(worst):
-    if not worst:
+    if not isinstance(worst, str) or not worst:
         return Markup("-")
     return tag("span", worst.upper(), class_="badge " + {"ok": "ok", "warn": "warn"}.get(worst, "bad"))
 
@@ -339,7 +355,7 @@ def agent_detail(app, req):
     a = get_agent(app, req.params["id"])
     t = now()
     status = loads(a["status_json"], {})
-    hb = status.get("watch_heartbeat") or {}
+    hb = as_dict(status.get("watch_heartbeat"))
     info = [("State", state_badge(agent_state(app.settings, a, t))),
             ("Hostname", a["hostname"] or "-"),
             ("Last seen", join([html.ts(a["last_seen"]), " (", html.ago(a["last_seen"], t), ")"])),
@@ -347,16 +363,17 @@ def agent_detail(app, req):
             ("Defender version", a["version"] or "-"),
             ("Mode", agent_mode(a)),
             ("Enrolled", html.ts(a["enrolled"])),
-            ("Paths blocked", status.get("count", a["blocked_count"])),
-            ("Next expiry", status.get("next_expiry") or "-"),
-            ("Last nginx reload", "%s (%s total)" % (status.get("last_reload") or "never",
-                                                     status.get("reload_count", 0))),
-            ("Pending reload", "yes" if status.get("pending_reload") else "no"),
-            ("watch heartbeat", hb.get("at") or "not running")]
-    drift = status.get("drift") or {}
-    if drift.get("only_in_state") or drift.get("only_in_file"):
+            ("Paths blocked", as_text(status.get("count"), a["blocked_count"])),
+            ("Next expiry", as_text(status.get("next_expiry"))),
+            ("Last nginx reload", "%s (%s total)" % (as_text(status.get("last_reload"), "never"),
+                                                     as_text(status.get("reload_count"), "0"))),
+            ("Pending reload", "yes" if status.get("pending_reload") is True else "no"),
+            ("watch heartbeat", as_text(hb.get("at"), "not running"))]
+    drift = as_dict(status.get("drift"))
+    only_state, only_file = as_list(drift.get("only_in_state")), as_list(drift.get("only_in_file"))
+    if only_state or only_file:
         info.append(("Drift", "%d only in state, %d only in file" % (
-            len(drift.get("only_in_state") or []), len(drift.get("only_in_file") or []))))
+            len(only_state), len(only_file))))
     body = tag("dl", join(tag("dt", k) + tag("dd", v) for k, v in info), class_="kv card")
     if not a["revoked"]:
         body += tag("div", join([
@@ -371,8 +388,9 @@ def agent_detail(app, req):
     check = loads(a["check_json"], {})
     body += tag("h2", "Health check")
     body += table(["Status", "Check", "Message"],
-                  [[check_badge(f.get("status")), f.get("check"), f.get("message")]
-                   for f in check.get("findings", []) if isinstance(f, dict)],
+                  [[check_badge(f.get("status")), as_text(f.get("check")),
+                    as_text(f.get("message"), "")]
+                   for f in as_list(check.get("findings")) if isinstance(f, dict)],
                   empty="No check results reported yet.")
     blocks = loads(a["blocks_json"], [])
     body += tag("h2", "Blocked paths (%d)" % len(blocks))
@@ -394,11 +412,11 @@ def blocks_table(app, req, agent, blocks):
     for b in blocks:
         if not isinstance(b, dict):
             continue
-        row = [b.get("host"), tag("code", b.get("path")), b.get("added") or "-",
-               (b.get("expires") or "never") + (" (expired)" if b.get("expired") else ""),
-               b.get("hits") if b.get("hits") is not None else "-",
-               b.get("clients") if b.get("clients") is not None else "-",
-               b.get("source") or "auto", b.get("reason") or ""]
+        row = [as_text(b.get("host")), tag("code", as_text(b.get("path"))),
+               as_text(b.get("added")),
+               as_text(b.get("expires"), "never") + (" (expired)" if b.get("expired") is True else ""),
+               as_text(b.get("hits")), as_text(b.get("clients")),
+               as_text(b.get("source"), "auto"), as_text(b.get("reason"), "")]
         if BLOCK_ACTIONS:
             row.append(join(f(app, req, agent, b) for f in BLOCK_ACTIONS))
         rows.append(row)
@@ -449,7 +467,16 @@ def agent_delete(app, req):
     return redirect("/agents")
 
 
+def prune_events(app):
+    """Housekeeping: drop events older than retention_days."""
+    app.db.execute("DELETE FROM events WHERE ts < ?",
+                   (now() - app.settings.retention_days * 86400,))
+
+
 def register(app):
+    from defender_server import maintenance
+    if prune_events not in maintenance.TASKS:
+        maintenance.TASKS.append(prune_events)
     r = app.router
     r.add("POST", "/api/v1/enroll", api_enroll, login=False, csrf=False)
     r.add("POST", "/api/v1/sync", api_sync, login=False, csrf=False)

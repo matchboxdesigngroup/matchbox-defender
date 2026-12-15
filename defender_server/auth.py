@@ -15,7 +15,9 @@ from defender_server.db import audit, now
 PBKDF2_ITERATIONS = 600_000
 MIN_PASSWORD = 12
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
-# Failed logins allowed per IP, and per username, inside THROTTLE_WINDOW.
+# Failed logins allowed per IP, and per username from one IP, inside
+# THROTTLE_WINDOW. The username limit is per IP so that nobody can lock an
+# admin out by guessing their username from elsewhere.
 THROTTLE_WINDOW = 15 * 60
 THROTTLE_PER_IP = 20
 THROTTLE_PER_USER = 10
@@ -113,7 +115,7 @@ def throttled(db, ip, username):
     by_ip = db.scalar("SELECT COUNT(*) FROM login_attempts WHERE ts >= ? AND ok = 0 AND ip = ?",
                       (since, ip))
     by_user = db.scalar("SELECT COUNT(*) FROM login_attempts WHERE ts >= ? AND ok = 0 "
-                        "AND username = ?", (since, username))
+                        "AND username = ? AND ip = ?", (since, username, ip))
     return by_ip >= THROTTLE_PER_IP or by_user >= THROTTLE_PER_USER
 
 

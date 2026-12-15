@@ -208,6 +208,28 @@ class TestPages(AgentApiBase):
         actions = {r["action"] for r in self.srv.db.all("SELECT action FROM audit")}
         self.assertTrue({"agent_enrolled", "agent_revoked", "agent_deleted"} <= actions)
 
+    def test_hostile_agent_json_does_not_break_pages(self):
+        body = self.enroll().json()
+        res = self.sync(body["agent_key"], {
+            "status": {"watch_heartbeat": "up", "per_host": 7, "drift": "x", "mode": ["a"],
+                       "count": {"x": 1}},
+            "blocks": [{"path": "/x", "expires": 1700000000, "expired": True}, 5, None],
+            "check": {"findings": [{"status": 1, "check": [], "message": {}}, "x"]}})
+        self.assertEqual(res.status, 200, res.text)
+        self.assertEqual(self.sync(body["agent_key"], {"check": {"findings": 1}}).status, 200)
+        self.c.login()
+        self.assertEqual(self.c.get("/agents").status, 200)
+        res = self.c.get("/agents/%d" % body["agent_id"])
+        self.assertEqual(res.status, 200, res.text)
+        self.assertIn("1700000000 (expired)", res.text)
+
+    def test_retention(self):
+        from defender_server import maintenance
+        body = self.enroll().json()
+        self.sync(body["agent_key"], {"events": [event(0, ts="2001-01-01T00:00:00Z"), event(1, ts=None)]})
+        maintenance.run_once(self.srv.app)
+        self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM events"), 1)
+
     def test_pages_need_login(self):
         self.assertEqual(self.c.get("/agents").status, 303)
         self.assertEqual(self.c.post("/agents/tokens", csrf=False).status, 303)

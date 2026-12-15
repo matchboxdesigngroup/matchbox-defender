@@ -125,6 +125,8 @@ class TestRouterAndProxy(unittest.TestCase):
         self.assertEqual(web.client_ip("127.0.0.1", "1.2.3.4", trusted), "1.2.3.4")
         self.assertEqual(web.client_ip("127.0.0.1", "6.6.6.6, 1.2.3.4", trusted), "1.2.3.4")
         self.assertEqual(web.client_ip("127.0.0.1", None, trusted), "127.0.0.1")
+        self.assertEqual(web.client_ip("::ffff:127.0.0.1", "1.2.3.4", trusted), "1.2.3.4")
+        self.assertEqual(web.client_ip("::ffff:10.0.0.9", None, trusted), "10.0.0.9")
 
 
 class TestLive(unittest.TestCase):
@@ -186,6 +188,24 @@ class TestLive(unittest.TestCase):
             self.c.post("/login", {"username": "admin", "password": "nope"}, csrf=False)
         res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False)
         self.assertEqual(res.status, 429)
+
+    def test_user_throttle_is_per_ip(self):
+        for _ in range(auth.THROTTLE_PER_USER):
+            auth.authenticate(self.srv.db, "admin", "wrong", "6.6.6.6")
+        with self.assertRaises(auth.AuthError):
+            auth.authenticate(self.srv.db, "admin", PASSWORD, "6.6.6.6")
+        self.assertIsNotNone(auth.authenticate(self.srv.db, "admin", PASSWORD, "10.1.1.1"))
+
+    def test_cross_site_login_refused(self):
+        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
+                          headers={"Origin": "https://evil.example"})
+        self.assertEqual(res.status, 403)
+        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
+                          headers={"Origin": "null"})
+        self.assertEqual(res.status, 403)
+        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
+                          headers={"Origin": self.srv.url})
+        self.assertEqual(res.status, 303)
 
     def test_csrf_required(self):
         self.c.login()
