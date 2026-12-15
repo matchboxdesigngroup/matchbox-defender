@@ -29,6 +29,9 @@ from defender import __version__
 from defender.common import EXIT_OK, EXIT_USAGE, ToolError, env_path, iso, utcnow
 
 MAX_BATCH_LINES = 1000
+MAX_LINE = 64 * 1024
+MAX_BLOCKS = 5000
+BLOCKS_EVERY = 300
 MAX_BATCH_BYTES = 4 * 1024 * 1024
 STATUS_EVERY = 60
 CHECK_EVERY = 300
@@ -145,16 +148,20 @@ class Transport:
 # ------------------------------------------------------------- event log
 
 def stream_id(path, st):
-    """Identity of one log file: inode plus a hash of its first line.
+    """Identity of one log file: inode plus a hash of its first line, or None.
 
-    The hash keeps a reused inode (after rotation and deletion) from looking
-    like the old file, whose offsets the dashboard has already stored.
+    The first record carries a timestamp, so the hash keeps a reused inode
+    (after rotation and deletion) from looking like the old file, whose
+    offsets the dashboard has already stored. While the file has no complete
+    first line there is no identity yet (and nothing to send).
     """
     try:
         with open(path, "rb") as fh:
-            first = fh.readline(4096)
+            first = fh.readline(MAX_LINE)
     except OSError:
-        first = b""
+        return None
+    if not first.endswith(b"\n") and len(first) < MAX_LINE:
+        return None
     return "%d:%d:%s" % (st.st_dev, st.st_ino, hashlib.sha256(first).hexdigest()[:16])
 
 
@@ -204,6 +211,8 @@ class EventReader:
                 return pending, state
         if not state.get("stream"):
             state["stream"] = stream_id(self.path, st)
+            if not state["stream"]:
+                return [], state
         items, offset = self._read(self.path, state["stream"], state.get("offset", 0),
                                    max_lines, max_bytes)
         return items, dict(state, offset=offset)
@@ -219,7 +228,14 @@ class EventReader:
             fh.seek(offset)
             used = 0
             while len(items) < max_lines and used < max_bytes:
-                line = fh.readline(65536)
+                line = fh.readline(MAX_LINE)
+                if len(line) == MAX_LINE and not line.endswith(b"\n"):
+                    # An oversized record: skip to its end rather than stall on it.
+                    skipped = _skip_line(fh)
+                    if skipped is None:
+                        break  # still being written
+                    offset += len(line) + skipped
+                    continue
                 if not line or not line.endswith(b"\n"):
                     break  # nothing more, or a line still being written
                 seq = offset
@@ -240,6 +256,18 @@ class EventReader:
         if self.state.get("ino") != st.st_ino:
             return st.st_size
         return max(0, st.st_size - self.state.get("offset", 0))
+
+
+def _skip_line(fh):
+    """Read to the next newline. Bytes consumed, or None if the line has no end yet."""
+    consumed = 0
+    while True:
+        chunk = fh.readline(MAX_LINE)
+        consumed += len(chunk)
+        if not chunk:
+            return None
+        if chunk.endswith(b"\n"):
+            return consumed
 
 
 # ------------------------------------------------------------ collectors
@@ -282,7 +310,8 @@ def collect_status():
 def collect_blocks():
     code, payload = run_cli_json(["list"])
     if isinstance(payload, dict) and isinstance(payload.get("blocks"), list):
-        return payload["blocks"]
+        # The dashboard keeps at most this many; sending more only risks a 413.
+        return payload["blocks"][:MAX_BLOCKS]
     return None
 
 
@@ -304,8 +333,12 @@ class Agent:
         self.sleep = sleep
         self.clock = clock
         self.interval = int(conf.get("interval") or 15)
+        self.max_lines = MAX_BATCH_LINES
+        self.blocks_digest = None
         self.failures = 0
         self.last_collect = {}
+        self.pending_collect = {}
+        self.pending_digest = None
         self.outbox = {}
         self.stop = False
 
@@ -314,6 +347,7 @@ class Agent:
                    "agent_time": iso(utcnow())}
         t = self.clock()
         every = {"status": STATUS_EVERY, "blocks": 0, "check": CHECK_EVERY}
+        collected = {}
         for name, fn in self.collectors.items():
             if t - self.last_collect.get(name, -10 ** 9) >= every.get(name, 0):
                 try:
@@ -323,8 +357,19 @@ class Agent:
                     value = None
                 if value is not None:
                     payload[name] = value
-                    self.last_collect[name] = t
-        items, new_events_state = self.reader.read_batch()
+                    collected[name] = t
+        if "blocks" in payload:
+            # The block list is sent when it changes, and every BLOCKS_EVERY anyway.
+            digest = hashlib.sha256(json.dumps(payload["blocks"], sort_keys=True)
+                                    .encode()).hexdigest()
+            if digest == self.blocks_digest and \
+                    t - self.last_collect.get("blocks_sent", -10 ** 9) < BLOCKS_EVERY:
+                del payload["blocks"]
+            else:
+                collected["blocks_sent"] = t
+                self.pending_digest = digest
+        self.pending_collect = collected
+        items, new_events_state = self.reader.read_batch(max_lines=self.max_lines)
         payload["events"] = items
         payload.update(self.outbox)
         for hook in PAYLOAD_HOOKS:
@@ -335,8 +380,17 @@ class Agent:
         """One sync. Returns the dashboard's reply; raises ToolError on failure."""
         payload, new_events_state = self.build_payload()
         sent_outbox = dict(self.outbox)
-        response = self.transport.post("/api/v1/sync", payload)
+        try:
+            response = self.transport.post("/api/v1/sync", payload)
+        except ToolError as exc:
+            if (exc.detail or {}).get("status") == 413 and self.max_lines > 10:
+                self.max_lines = max(10, self.max_lines // 2)
+                log("warn", "sync too large; smaller event batches", lines=self.max_lines)
+            raise
         # Only now has the dashboard stored the batch.
+        self.last_collect.update(self.pending_collect)
+        if "blocks_sent" in self.pending_collect:
+            self.blocks_digest = self.pending_digest
         self.reader.state = new_events_state
         for key in sent_outbox:
             if self.outbox.get(key) is sent_outbox[key]:
@@ -376,7 +430,7 @@ class Agent:
                     log("info", "dashboard reachable again")
                 self.failures = 0
                 # Catch up quickly when a full batch was sent.
-                wait = 1 if sent >= MAX_BATCH_LINES else self.interval
+                wait = 1 if sent >= self.max_lines else self.interval
             except ToolError as exc:
                 self.failures += 1
                 self.state["last_error"] = exc.message
@@ -406,6 +460,10 @@ def cmd_enroll(args, out):
         raise ToolError("already enrolled (%s); use --force to enroll again" % path, EXIT_USAGE)
     url = check_url(args.url)
     name = args.name or os.uname().nodename
+    if args.dry_run:
+        out.emit({"enrolled": False, "dry_run": True, "url": url, "name": name})
+        out.say("Would enroll as %s with %s (dry run: the token is not used)." % (name, url))
+        return EXIT_OK
     reply = Transport(url, args.ca_file).post("/api/v1/enroll", {
         "token": args.token, "name": name, "hostname": os.uname().nodename,
         "version": __version__})
@@ -426,6 +484,8 @@ def cmd_enroll(args, out):
 
 def cmd_run(args, out):
     from defender.apply import require_root
+    if args.dry_run:
+        raise ToolError("agent run has no --dry-run; use `agent status`", EXIT_USAGE)
     require_root()
     agent = Agent(load_agent_conf())
     if args.once:

@@ -9,6 +9,7 @@ cp -r /src /tmp/defender && cd /tmp/defender
 ./install.sh
 nginx                                    # Ubuntu's stock config and default site
 matchbox-defender --version
+matchbox-defender-server --version      # the dashboard ships in the same install
 matchbox-defender setup --enforce --dry-run | tail -3
 matchbox-defender setup --enforce
 nginx -t && nginx -s reload && sleep 1

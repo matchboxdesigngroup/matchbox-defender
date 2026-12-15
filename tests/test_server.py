@@ -207,6 +207,24 @@ class TestLive(unittest.TestCase):
                           headers={"Origin": self.srv.url})
         self.assertEqual(res.status, 303)
 
+    def test_origin_behind_proxy_with_rewritten_host(self):
+        # The test client connects from 127.0.0.1, a trusted proxy by default.
+        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
+                          headers={"Origin": "https://dash.example", "Host": "127.0.0.1:1",
+                                   "X-Forwarded-Host": "dash.example"})
+        self.assertEqual(res.status, 303)
+
+    def test_forwarded_host_ignored_from_untrusted_peer(self):
+        srv = LiveServer(trusted_proxy=("10.9.9.9",))
+        try:
+            srv.add_user()
+            res = srv.client().post("/login", {"username": "admin", "password": PASSWORD},
+                                    csrf=False, headers={"Origin": "https://evil.example",
+                                                         "X-Forwarded-Host": "evil.example"})
+            self.assertEqual(res.status, 403)
+        finally:
+            srv.stop()
+
     def test_csrf_required(self):
         self.c.login()
         self.assertEqual(self.c.post("/logout", {"csrf": "wrong"}).status, 403)

@@ -117,6 +117,29 @@ class TestEventReader(TempEnv):
         self.assertEqual([i["record"]["path"] for i in items], ["/p9"])
         self.assertEqual(items[0]["seq"], 0)
 
+    def test_oversized_line_is_skipped(self):
+        os.makedirs(os.path.dirname(self.log))
+        with open(self.log, "wb") as fh:
+            fh.write(b'{"event": "big", "reason": "' + b"x" * 200000 + b'"}\n')
+        write_events(self.log, 1, start=7)
+        items, state = agent.EventReader(self.log, {}).read_batch()
+        self.assertEqual([i["record"]["path"] for i in items], ["/p7"])
+        self.assertEqual(state["offset"], os.path.getsize(self.log))
+
+    def test_empty_new_file_gets_identity_from_first_line(self):
+        os.makedirs(os.path.dirname(self.log))
+        open(self.log, "w").close()
+        r = agent.EventReader(self.log, {})
+        items, r.state = r.read_batch()
+        self.assertEqual(items, [])
+        self.assertFalse(r.state.get("stream"))
+        write_events(self.log, 1)
+        items, r.state = r.read_batch()
+        self.assertEqual(len(items), 1)
+        empty = "%d:%d:" % (os.stat(self.log).st_dev, os.stat(self.log).st_ino)
+        import hashlib
+        self.assertNotEqual(items[0]["stream"], empty + hashlib.sha256(b"").hexdigest()[:16])
+
     def test_missing_log(self):
         self.assertEqual(agent.EventReader(self.log, {}).read_batch(), ([], {}))
 
@@ -228,6 +251,42 @@ class TestAgentAgainstDashboard(TempEnv):
         self.assertEqual(calls.count("blocks"), 3)
         self.assertEqual(calls.count("status"), 2)
         self.assertEqual(calls.count("check"), 1)
+
+    def test_blocks_sent_only_when_changed(self):
+        sent = []
+        clock = [1000.0]
+        a = agent.Agent(self.enroll(), collectors=dict(STUB_COLLECTORS), clock=lambda: clock[0])
+        real_post = a.transport.post
+
+        def spy(path, payload):
+            sent.append("blocks" in payload)
+            return real_post(path, payload)
+        a.transport.post = spy
+        a.sync_once()
+        clock[0] += 15
+        a.sync_once()
+        a.collectors["blocks"] = lambda: []
+        clock[0] += 15
+        a.sync_once()
+        clock[0] += agent.BLOCKS_EVERY + 1
+        a.sync_once()
+        self.assertEqual(sent, [True, False, True, True])
+        self.assertEqual(self.srv.db.scalar("SELECT blocked_count FROM agents"), 0)
+
+    def test_413_shrinks_batches(self):
+        a = agent.Agent(self.enroll(), collectors=STUB_COLLECTORS)
+        err = ToolError("too big", detail={"status": 413})
+        with mock.patch.object(a.transport, "post", side_effect=err):
+            with self.assertRaises(ToolError):
+                a.sync_once()
+        self.assertEqual(a.max_lines, agent.MAX_BATCH_LINES // 2)
+
+    def test_enroll_dry_run_uses_no_token(self):
+        from defender.cli import main
+        self.assertEqual(main(["--quiet", "agent", "enroll", self.srv.url, self.token,
+                               "--dry-run"]), 0)
+        self.assertFalse(os.path.exists(os.environ["MATCHBOX_DEFENDER_AGENT_CONF"]))
+        self.assertEqual(self.srv.db.scalar("SELECT uses_left FROM enroll_tokens"), 5)
 
     def test_broken_collector_does_not_stop_sync(self):
         cols = dict(STUB_COLLECTORS, check=lambda: 1 / 0)
