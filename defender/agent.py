@@ -129,11 +129,13 @@ class Transport:
     def __init__(self, base_url, ca_file=None, key=None):
         self.base = check_url(base_url)
         self.key = key
-        self.context = ssl.create_default_context(cafile=ca_file) if ca_file else \
-            ssl.create_default_context()
         handlers = [_NoRedirect()]
         if self.base.startswith("https:"):
-            handlers.append(urllib.request.HTTPSHandler(context=self.context))
+            try:
+                context = ssl.create_default_context(cafile=ca_file)
+            except (OSError, ssl.SSLError) as exc:
+                raise ToolError("cannot load CA file %s: %s" % (ca_file, exc), EXIT_USAGE)
+            handlers.append(urllib.request.HTTPSHandler(context=context))
         self.opener = urllib.request.build_opener(*handlers)
 
     def post(self, path, payload):
@@ -175,7 +177,8 @@ def stream_id(path, st):
         return None
     if not first.endswith(b"\n") and len(first) < MAX_LINE:
         return None
-    return "%d:%d:%s" % (st.st_dev, st.st_ino, hashlib.sha256(first).hexdigest()[:16])
+    # No st_dev: device numbers can change across reboots (LVM, btrfs).
+    return "%d:%s" % (st.st_ino, hashlib.sha256(first).hexdigest()[:16])
 
 
 class EventReader:
@@ -508,6 +511,11 @@ def cmd_enroll(args, out):
         raise ToolError("already enrolled (%s); use --force to enroll again" % path, EXIT_USAGE)
     url = check_url(args.url)
     name = args.name or os.uname().nodename
+    if args.ca_file:
+        # systemd runs the agent from /, so a relative path would not resolve.
+        args.ca_file = os.path.abspath(args.ca_file)
+        if not os.path.isfile(args.ca_file):
+            raise ToolError("CA file %s does not exist" % args.ca_file, EXIT_USAGE)
     if args.dry_run:
         out.emit({"enrolled": False, "dry_run": True, "url": url, "name": name})
         out.say("Would enroll as %s with %s (dry run: the token is not used)." % (name, url))

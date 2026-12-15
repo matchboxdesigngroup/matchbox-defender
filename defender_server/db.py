@@ -101,6 +101,10 @@ MIGRATIONS = [
     CREATE INDEX events_host_ts ON events(host, ts);
     CREATE INDEX events_event_ts ON events(event, ts);
     """,
+    # 3: retention prunes by arrival time.
+    """
+    CREATE INDEX events_received ON events(received);
+    """,
 ]
 
 

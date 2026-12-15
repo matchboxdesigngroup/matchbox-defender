@@ -14,7 +14,8 @@ class TestAggregation(unittest.TestCase):
     def setUp(self):
         self.srv = LiveServer()
         self.db = self.srv.db
-        self.at = 1_800_000_000 - 1_800_000_000 % 86400 + 12 * 3600 + 1800  # 12:30 UTC
+        t = int(time.time())
+        self.at = t - t % 86400 - 86400 + 12 * 3600 + 1800  # yesterday 12:30 UTC
         self.aid = seed(self.db)
 
     def tearDown(self):

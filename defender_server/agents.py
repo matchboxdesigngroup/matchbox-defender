@@ -22,6 +22,7 @@ SYNC_INTERVAL = 15
 MAX_EVENTS_PER_SYNC = 5000
 MAX_RAW_EVENT = 16 * 1024
 MAX_BLOCKS_STORED = 5000
+MAX_CLOCK_SKEW = 300
 TOKEN_TTLS = {"1h": 3600, "24h": 86400, "7d": 7 * 86400}
 TOKEN_USES = (1, 10, 100)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
@@ -124,7 +125,10 @@ def normalise_event(item, received):
         raw = json.dumps(dict(short, truncated=True), sort_keys=True)
         if len(raw) > MAX_RAW_EVENT:  # many keys: keep valid JSON, drop the rest
             raw = json.dumps({"event": event[:64], "ts": record.get("ts"), "truncated": True})
-    return {"ts": parse_ts(record.get("ts")) or received, "event": event[:64],
+    ts = parse_ts(record.get("ts")) or received
+    if ts > received + MAX_CLOCK_SKEW:
+        ts = received  # an agent clock far in the future must not pin events to the top
+    return {"ts": ts, "event": event[:64],
             "host": _str(record.get("host"), 255), "path": _str(record.get("path"), 4096),
             "source": _str(record.get("source"), 32), "reason": _str(record.get("reason"), 1024),
             "observe": 1 if record.get("observe") is True else 0,
@@ -157,6 +161,14 @@ def _json_or_none(value, limit=None):
     return json.dumps(value, sort_keys=True)
 
 
+def _blocked_count(status, blocks):
+    """The agent's own total (its block list may be truncated), else the list length."""
+    count = (status or {}).get("count")
+    if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+        return count
+    return len(blocks) if blocks is not None else None
+
+
 def sync(app, agent, payload, ip):
     if not isinstance(payload, dict):
         raise HTTPError(400, "expected a JSON object")
@@ -180,7 +192,7 @@ def sync(app, agent, payload, ip):
         "WHERE id = ?",
         (now(), ip, _str(payload.get("version"), 64), _str(payload.get("hostname"), 255),
          _json_or_none(status), _json_or_none(blocks, MAX_BLOCKS_STORED), _json_or_none(check),
-         len(blocks) if blocks is not None else None, worst, agent["id"]))
+         _blocked_count(status, blocks), worst, agent["id"]))
     response = {"ok": True, "received": len(events), "stored": stored,
                 "sync_interval": SYNC_INTERVAL, "config": None, "commands": []}
     agent = app.db.one("SELECT * FROM agents WHERE id = ?", (agent["id"],))
@@ -298,6 +310,8 @@ def post_button(action, label, req, kind=""):
 
 def _base_url(app, req):
     host = req.headers.get("Host", "dashboard.example")
+    if req.via_trusted_proxy and req.headers.get("X-Forwarded-Host"):
+        host = req.headers["X-Forwarded-Host"].split(",")[0].strip()
     if not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", host):
         host = "dashboard.example"
     return ("https://" if app.settings.secure_cookies else "http://") + host
@@ -492,7 +506,8 @@ def agent_delete(app, req):
 
 def prune_events(app):
     """Housekeeping: drop events older than retention_days."""
-    app.db.execute("DELETE FROM events WHERE ts < ?",
+    # By arrival time: a backlog of old events still gets its full retention.
+    app.db.execute("DELETE FROM events WHERE received < ?",
                    (now() - app.settings.retention_days * 86400,))
 
 
