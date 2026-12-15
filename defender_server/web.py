@@ -274,6 +274,8 @@ def same_origin(req):
 def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "matchbox-defender-server"
+        # Idle or stalled connections are dropped instead of pinning a thread.
+        timeout = 30
         sys_version = ""
         protocol_version = "HTTP/1.1"
 
@@ -293,6 +295,15 @@ def make_handler(app):
             limit = MAX_API_BODY if self.path.startswith("/api/") else MAX_BODY
             if length < 0 or length > limit:
                 self.close_connection = True
+                if 0 < length <= 4 * limit:
+                    # Read and drop the body so the client sees the 413 instead
+                    # of a connection reset mid-upload.
+                    remaining = length
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
                 resp = json_response({"error": "request too large"}, 413) \
                     if self.path.startswith("/api/") else Response(b"request too large", 413,
                                                                    "text/plain")

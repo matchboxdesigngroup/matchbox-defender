@@ -140,6 +140,20 @@ class TestEventReader(TempEnv):
         import hashlib
         self.assertNotEqual(items[0]["stream"], empty + hashlib.sha256(b"").hexdigest()[:16])
 
+    def test_reused_inode_with_new_content(self):
+        write_events(self.log, 3)
+        r = agent.EventReader(self.log, {})
+        _, r.state = r.read_batch()
+        old = r.state["stream"]
+        # Rewrite in place (same inode) with different, longer content.
+        with open(self.log, "r+b") as fh:
+            fh.truncate(0)
+        write_events(self.log, 5, start=40)
+        items, r.state = r.read_batch()
+        self.assertEqual([i["record"]["path"] for i in items][0], "/p40")
+        self.assertEqual(len(items), 5)
+        self.assertNotEqual(items[0]["stream"], old)
+
     def test_missing_log(self):
         self.assertEqual(agent.EventReader(self.log, {}).read_batch(), ([], {}))
 
@@ -287,6 +301,81 @@ class TestAgentAgainstDashboard(TempEnv):
                                "--dry-run"]), 0)
         self.assertFalse(os.path.exists(os.environ["MATCHBOX_DEFENDER_AGENT_CONF"]))
         self.assertEqual(self.srv.db.scalar("SELECT uses_left FROM enroll_tokens"), 5)
+
+    def test_redirects_refused(self):
+        import http.server
+        import threading
+
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            seen = []
+
+            def do_POST(self):
+                Redirect.seen.append(self.headers.get("Authorization"))
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:%d/elsewhere" % self.server.server_port)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST
+
+            def log_message(self, *a):
+                pass
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            t = agent.Transport("http://127.0.0.1:%d" % httpd.server_port, key="mda_secret")
+            with self.assertRaises(ToolError):
+                t.post("/api/v1/sync", {})
+            self.assertEqual(Redirect.seen, ["Bearer mda_secret"])  # never re-sent
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_unexpected_error_does_not_kill_loop(self):
+        a = agent.Agent(self.enroll(), collectors=STUB_COLLECTORS)
+        clock = [0.0]
+
+        def fake_sleep(s):
+            clock[0] += s
+            if clock[0] > 60:
+                a.stop = True
+        a.sleep, a.clock = fake_sleep, lambda: clock[0]
+        import http.client
+        with mock.patch.object(a.transport, "post", side_effect=http.client.IncompleteRead(b"")), \
+                mock.patch("signal.signal"):
+            a.run()
+        self.assertGreaterEqual(a.failures, 1)
+
+    def test_reenroll_starts_fresh_and_stops_old_process(self):
+        a = agent.Agent(self.enroll(), collectors=STUB_COLLECTORS)
+        write_events(self.log, 2)
+        a.sync_once()
+        import time as _t
+        _t.sleep(0.01)
+        from defender.cli import main
+        self.assertEqual(main(["--quiet", "--force", "agent", "enroll", self.srv.url, self.token,
+                               "--name", "web-01b"]), 0)
+        # The old process must not write its offsets over the new enrollment.
+        a.sync_once()
+        self.assertFalse(os.path.exists(agent.agent_state_path()))
+        with mock.patch("signal.signal"):
+            self.assertEqual(a.run(), 0)  # exits at once so systemd restarts it
+        b = agent.Agent(agent.load_agent_conf(), collectors=STUB_COLLECTORS)
+        b.sync_once()
+        new_id = agent.load_agent_conf()["agent_id"]
+        self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM events WHERE agent_id = ?",
+                                            (new_id,)), 2)
+
+    def test_413_at_min_batch_trims_blocks_and_recovers(self):
+        a = agent.Agent(self.enroll(), collectors=STUB_COLLECTORS)
+        a.max_lines = 10
+        err = ToolError("too big", detail={"status": 413})
+        with mock.patch.object(a.transport, "post", side_effect=err):
+            with self.assertRaises(ToolError):
+                a.sync_once()
+        self.assertEqual(a.blocks_limit, agent.MAX_BLOCKS // 2)
+        a.sync_once()
+        self.assertEqual(a.max_lines, 20)
 
     def test_broken_collector_does_not_stop_sync(self):
         cols = dict(STUB_COLLECTORS, check=lambda: 1 / 0)

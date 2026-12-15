@@ -20,6 +20,7 @@ import os
 import random
 import ssl
 import sys
+import http.client
 import time
 import urllib.error
 import urllib.request
@@ -113,14 +114,27 @@ def load_agent_conf():
     return conf
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirects are refused: urllib would resend the Authorization header to
+    wherever the Location points, including another host or plain http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect to %s refused" % newurl,
+                                     headers, fp)
+
+
 class Transport:
-    """JSON over HTTPS with certificate verification."""
+    """JSON over HTTPS with certificate verification and no redirects."""
 
     def __init__(self, base_url, ca_file=None, key=None):
         self.base = check_url(base_url)
         self.key = key
         self.context = ssl.create_default_context(cafile=ca_file) if ca_file else \
             ssl.create_default_context()
+        handlers = [_NoRedirect()]
+        if self.base.startswith("https:"):
+            handlers.append(urllib.request.HTTPSHandler(context=self.context))
+        self.opener = urllib.request.build_opener(*handlers)
 
     def post(self, path, payload):
         body = json.dumps(payload, sort_keys=True).encode("utf-8")
@@ -130,8 +144,7 @@ class Transport:
             headers["Authorization"] = "Bearer " + self.key
         req = urllib.request.Request(self.base + path, data=body, headers=headers, method="POST")
         try:
-            kw = {"context": self.context} if self.base.startswith("https:") else {}
-            with urllib.request.urlopen(req, timeout=TIMEOUT, **kw) as resp:
+            with self.opener.open(req, timeout=TIMEOUT) as resp:
                 return json.loads(resp.read() or b"{}")
         except urllib.error.HTTPError as exc:
             try:
@@ -140,7 +153,7 @@ class Transport:
                 message = None
             raise ToolError("dashboard answered %d: %s" % (exc.code, message or exc.reason),
                             EXIT_USAGE, {"status": exc.code})
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             reason = getattr(exc, "reason", exc)
             raise ToolError("cannot reach the dashboard: %s" % reason, EXIT_USAGE)
 
@@ -189,7 +202,12 @@ class EventReader:
         if st is None:
             return [], self.state
         state = dict(self.state)
-        if state.get("ino") != st.st_ino or st.st_size < state.get("offset", 0):
+        replaced = (state.get("ino") == st.st_ino and state.get("stream")
+                    and stream_id(self.path, st) != state["stream"])
+        if replaced:
+            # Same inode, different first line: a new file that reused the inode.
+            state = {"stream": stream_id(self.path, st), "ino": st.st_ino, "offset": 0}
+        elif state.get("ino") != st.st_ino or st.st_size < state.get("offset", 0):
             rotated = self.path + ".1"
             try:
                 rst = os.stat(rotated)
@@ -256,6 +274,13 @@ class EventReader:
         if self.state.get("ino") != st.st_ino:
             return st.st_size
         return max(0, st.st_size - self.state.get("offset", 0))
+
+
+def _mtime(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
 
 
 def _skip_line(fh):
@@ -327,6 +352,10 @@ class Agent:
         self.conf = conf
         self.transport = Transport(conf["url"], conf.get("ca_file"), conf["agent_key"])
         self.state = read_json(agent_state_path(), {}) or {}
+        if self.state.get("enrolled") != conf.get("enrolled"):
+            # State from an earlier enrollment: start a fresh event history.
+            self.state = {"enrolled": conf.get("enrolled")}
+        self.conf_mtime = _mtime(agent_conf_path())
         self.reader = EventReader(env_path("EVENT_LOG"), self.state.get("events"))
         self.collectors = collectors or {"status": collect_status, "blocks": collect_blocks,
                                          "check": collect_check}
@@ -334,6 +363,7 @@ class Agent:
         self.clock = clock
         self.interval = int(conf.get("interval") or 15)
         self.max_lines = MAX_BATCH_LINES
+        self.blocks_limit = MAX_BLOCKS
         self.blocks_digest = None
         self.failures = 0
         self.last_collect = {}
@@ -358,6 +388,8 @@ class Agent:
                 if value is not None:
                     payload[name] = value
                     collected[name] = t
+        if isinstance(payload.get("blocks"), list):
+            payload["blocks"] = payload["blocks"][:self.blocks_limit]
         if "blocks" in payload:
             # The block list is sent when it changes, and every BLOCKS_EVERY anyway.
             digest = hashlib.sha256(json.dumps(payload["blocks"], sort_keys=True)
@@ -383,11 +415,17 @@ class Agent:
         try:
             response = self.transport.post("/api/v1/sync", payload)
         except ToolError as exc:
-            if (exc.detail or {}).get("status") == 413 and self.max_lines > 10:
-                self.max_lines = max(10, self.max_lines // 2)
-                log("warn", "sync too large; smaller event batches", lines=self.max_lines)
+            if (exc.detail or {}).get("status") == 413:
+                if self.max_lines > 10:
+                    self.max_lines = max(10, self.max_lines // 2)
+                    log("warn", "sync too large; smaller event batches", lines=self.max_lines)
+                elif self.blocks_limit > 100:
+                    self.blocks_limit = max(100, self.blocks_limit // 2)
+                    log("warn", "sync too large; sending fewer blocks", blocks=self.blocks_limit)
             raise
         # Only now has the dashboard stored the batch.
+        if self.max_lines < MAX_BATCH_LINES:  # recover slowly after a 413
+            self.max_lines = min(MAX_BATCH_LINES, self.max_lines * 2)
         self.last_collect.update(self.pending_collect)
         if "blocks_sent" in self.pending_collect:
             self.blocks_digest = self.pending_digest
@@ -408,6 +446,9 @@ class Agent:
         return response, len(payload["events"])
 
     def save_state(self):
+        self.state["enrolled"] = self.conf.get("enrolled")
+        if _mtime(agent_conf_path()) != self.conf_mtime:
+            return  # re-enrolled under us: never write old offsets into the new state
         try:
             write_private(agent_state_path(), self.state)
         except OSError as exc:
@@ -424,6 +465,10 @@ class Agent:
         log("info", "reporting to the dashboard", url=self.transport.base,
             agent=self.conf.get("name"))
         while not self.stop:
+            if _mtime(agent_conf_path()) != self.conf_mtime:
+                # Re-enrolled (or removed): exit so systemd restarts with the new key.
+                log("info", "enrollment changed; restarting")
+                return EXIT_OK
             try:
                 _, sent = self.sync_once()
                 if self.failures:
@@ -431,12 +476,13 @@ class Agent:
                 self.failures = 0
                 # Catch up quickly when a full batch was sent.
                 wait = 1 if sent >= self.max_lines else self.interval
-            except ToolError as exc:
+            except Exception as exc:  # noqa: BLE001 - the loop must outlive any one sync
+                message = exc.message if isinstance(exc, ToolError) else repr(exc)
                 self.failures += 1
-                self.state["last_error"] = exc.message
+                self.state["last_error"] = message
                 self.save_state()
                 wait = self.backoff()
-                log("warn", "sync failed", reason=exc.message, retry_in="%ds" % wait)
+                log("warn", "sync failed", reason=message, retry_in="%ds" % wait)
             self._sleep(wait)
         log("info", "stopped")
         return EXIT_OK
@@ -444,6 +490,8 @@ class Agent:
     def _sleep(self, seconds):
         end = self.clock() + seconds
         while not self.stop and self.clock() < end:
+            if _mtime(agent_conf_path()) != self.conf_mtime:
+                return
             self.sleep(min(1.0, max(0.0, end - self.clock())))
 
     def _on_stop(self, *_):
@@ -479,6 +527,7 @@ def cmd_enroll(args, out):
     out.emit({"enrolled": True, "url": url, "agent_id": conf["agent_id"], "name": conf["name"]})
     out.say("Enrolled as %s (agent #%s) with %s." % (conf["name"], conf["agent_id"], url))
     out.say("Start it with: systemctl enable --now matchbox-defender-agent")
+    out.say("(A running agent notices the new enrollment and restarts itself.)")
     return EXIT_OK
 
 
