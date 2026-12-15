@@ -1,0 +1,288 @@
+"""HTTP plumbing: request/response objects, a router, and the threaded server.
+
+Handlers take a Request and return a Response. Every response gets the
+security headers below; every state-changing request from a browser must carry
+the session's CSRF token (agent API routes authenticate with a bearer key
+instead and are exempt).
+"""
+
+import http.cookies
+import ipaddress
+import json
+import os
+import re
+import socket
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from defender_server import auth
+from defender_server.html import Markup, page
+
+MAX_BODY = 1024 * 1024          # forms and normal API calls
+MAX_API_BODY = 8 * 1024 * 1024  # agent sync batches
+SESSION_COOKIE = "mds_session"
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+STATIC_TYPES = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
+                ".js": "text/javascript; charset=utf-8"}
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
+                               "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Cache-Control": "no-store",
+}
+
+
+class HTTPError(Exception):
+    def __init__(self, status, message=""):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class Request:
+    def __init__(self, method, target, headers, body, client_ip):
+        parts = urlsplit(target)
+        self.method = method
+        self.path = parts.path or "/"
+        self.query = {k: v[-1] for k, v in parse_qs(parts.query, keep_blank_values=True).items()}
+        self.query_multi = parse_qs(parts.query)
+        self.headers = headers
+        self.body = body
+        self.client_ip = client_ip
+        self.params = {}
+        self.session = None
+        self.session_token = None
+        self._form = None
+        cookie = http.cookies.SimpleCookie()
+        try:
+            cookie.load(headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            pass
+        self.cookies = {k: m.value for k, m in cookie.items()}
+
+    @property
+    def form(self):
+        if self._form is None:
+            ctype = self.headers.get("Content-Type", "")
+            if self.body and ctype.startswith("application/x-www-form-urlencoded"):
+                text = self.body.decode("utf-8", "replace")
+                self._form = {k: v[-1] for k, v in parse_qs(text, keep_blank_values=True).items()}
+            else:
+                self._form = {}
+        return self._form
+
+    def json(self):
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            raise HTTPError(415, "expected application/json")
+        try:
+            return json.loads(self.body or b"null")
+        except (ValueError, UnicodeDecodeError):
+            raise HTTPError(400, "invalid JSON")
+
+
+class Response:
+    def __init__(self, body=b"", status=200, content_type="text/html; charset=utf-8",
+                 headers=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.body = body
+        self.status = status
+        self.headers = {"Content-Type": content_type}
+        self.headers.update(headers or {})
+        self.cookies = []
+
+    def set_cookie(self, name, value, max_age=None, secure=True):
+        parts = ["%s=%s" % (name, value), "Path=/", "HttpOnly", "SameSite=Strict"]
+        if secure:
+            parts.append("Secure")
+        if max_age is not None:
+            parts.append("Max-Age=%d" % max_age)
+        self.cookies.append("; ".join(parts))
+
+
+def redirect(location, status=303):
+    return Response(b"", status, headers={"Location": location})
+
+
+def json_response(payload, status=200):
+    return Response(json.dumps(payload, sort_keys=True), status, "application/json")
+
+
+class Router:
+    def __init__(self):
+        self.routes = []
+
+    def add(self, method, pattern, handler, login=True, csrf=True):
+        """pattern: '/agents/<int:id>'. login=False for public routes."""
+        ints = set()
+
+        def param(m):
+            if m.group(1):
+                ints.add(m.group(2))
+                return "(?P<%s>[0-9]{1,18})" % m.group(2)
+            return "(?P<%s>[^/]+)" % m.group(2)
+        regex = re.sub(r"<(int:)?(\w+)>", param, pattern)
+        self.routes.append((method, re.compile("^" + regex + "$"), handler, login, csrf,
+                            frozenset(ints)))
+
+    def get(self, pattern, login=True):
+        return lambda fn: (self.add("GET", pattern, fn, login), fn)[1]
+
+    def post(self, pattern, login=True, csrf=True):
+        return lambda fn: (self.add("POST", pattern, fn, login, csrf), fn)[1]
+
+    def match(self, method, path):
+        allowed = False
+        for m, regex, handler, login, csrf, ints in self.routes:
+            found = regex.match(path)
+            if found:
+                if m == method or (m == "GET" and method == "HEAD"):
+                    params = {k: int(v) if k in ints else v
+                              for k, v in found.groupdict().items()}
+                    return handler, params, login, csrf
+                allowed = True
+        raise HTTPError(405 if allowed else 404)
+
+
+class App:
+    def __init__(self, settings, db):
+        self.settings = settings
+        self.db = db
+        self.router = Router()
+        from defender_server import views
+        views.register(self)
+
+    def handle(self, req):
+        try:
+            if req.path.startswith("/static/"):
+                return self.static(req.path[len("/static/"):])
+            handler, params, login, csrf = self.router.match(req.method, req.path)
+            req.params = params
+            req.session_token = req.cookies.get(SESSION_COOKIE)
+            req.session = auth.load_session(self.db, req.session_token)
+            if login and req.session is None:
+                if req.path.startswith("/api/"):
+                    raise HTTPError(401, "login required")
+                return redirect("/login?next=" + _safe_next(req.path))
+            if req.method == "POST" and csrf and login:
+                if not auth.csrf_ok(req.session, req.form.get("csrf")):
+                    raise HTTPError(403, "invalid or missing CSRF token; reload the page")
+            return handler(self, req)
+        except HTTPError as exc:
+            return self.error(req, exc.status, exc.message)
+
+    def error(self, req, status, message):
+        titles = {400: "Bad request", 401: "Unauthorized", 403: "Forbidden", 404: "Not found",
+                  405: "Method not allowed", 413: "Request too large", 415: "Unsupported type",
+                  429: "Too many requests", 500: "Server error"}
+        title = titles.get(status, "Error")
+        if req.path.startswith("/api/"):
+            return json_response({"error": message or title}, status)
+        body = page(req, title, Markup("<p>") + (message or title) + Markup("</p>"))
+        return Response(body, status)
+
+    def static(self, name):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+\.[a-z]+", name):
+            raise HTTPError(404)
+        ext = os.path.splitext(name)[1]
+        path = os.path.join(STATIC_DIR, name)
+        if ext not in STATIC_TYPES or not os.path.isfile(path):
+            raise HTTPError(404)
+        with open(path, "rb") as fh:
+            resp = Response(fh.read(), 200, STATIC_TYPES[ext])
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
+
+
+def _safe_next(path):
+    """Only same-site absolute paths may be redirect targets after login."""
+    from urllib.parse import quote
+    if not path.startswith("/") or path.startswith("//"):
+        return "/"
+    return quote(path, safe="/")
+
+
+def client_ip(peer, forwarded, trusted):
+    """The peer address, or the last untrusted X-Forwarded-For hop behind a trusted proxy."""
+    def is_trusted(addr):
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            return False
+        return any(ip in ipaddress.ip_network(t, strict=False) for t in trusted)
+    if not forwarded or not is_trusted(peer):
+        return peer
+    hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+    for hop in reversed(hops):
+        if not is_trusted(hop):
+            return hop
+    return hops[0] if hops else peer
+
+
+def make_handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "matchbox-defender-server"
+        sys_version = ""
+        protocol_version = "HTTP/1.1"
+
+        def _serve(self):
+            ip = client_ip(self.client_address[0], self.headers.get("X-Forwarded-For"),
+                           app.settings.trusted_proxy)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            limit = MAX_API_BODY if self.path.startswith("/api/") else MAX_BODY
+            if length < 0 or length > limit:
+                self.close_connection = True
+                resp = json_response({"error": "request too large"}, 413) \
+                    if self.path.startswith("/api/") else Response(b"request too large", 413,
+                                                                   "text/plain")
+                return self._send(resp)
+            body = self.rfile.read(length) if length else b""
+            req = Request(self.command, self.path, self.headers, body, ip)
+            try:
+                resp = app.handle(req)
+            except Exception:  # noqa: BLE001 - never leak a traceback to the client
+                traceback.print_exc(file=sys.stderr)
+                resp = app.error(req, 500, "")
+            self._send(resp, head=self.command == "HEAD")
+
+        def _send(self, resp, head=False):
+            self.send_response(resp.status)
+            headers = dict(SECURITY_HEADERS)
+            headers.update(resp.headers)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            for c in resp.cookies:
+                self.send_header("Set-Cookie", c)
+            self.send_header("Content-Length", str(len(resp.body)))
+            self.end_headers()
+            if not head:
+                self.wfile.write(resp.body)
+
+        do_GET = do_POST = do_HEAD = _serve
+
+        def log_message(self, fmt, *args):
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    return Handler
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class Server6(Server):
+    address_family = socket.AF_INET6
+
+
+def make_server(app, host, port):
+    cls = Server6 if ":" in host else Server
+    return cls((host, port), make_handler(app))
