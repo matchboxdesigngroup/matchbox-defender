@@ -37,12 +37,17 @@ def join(parts, sep=""):
     return Markup(escape(sep).join(escape(p) for p in parts))
 
 
-def tag(name, content="", **attrs):
-    """<name attr="...">content</name>; attrs ending in _ lose it (class_)."""
+VOID = {"input", "br", "hr", "meta", "link", "img"}
+
+
+def tag(element, content="", /, **attrs):
+    """<element attr="...">content</element>; attrs ending in _ lose it (class_)."""
     attr_html = "".join(
         ' %s="%s"' % (k.rstrip("_").replace("_", "-"), escape(v))
         for k, v in attrs.items() if v is not None and v is not False)
-    return Markup("<%s%s>%s</%s>" % (name, attr_html, escape(content), name))
+    if element in VOID:
+        return Markup("<%s%s>" % (element, attr_html))
+    return Markup("<%s%s>%s</%s>" % (element, attr_html, escape(content), element))
 
 
 def link(href, text, **attrs):
