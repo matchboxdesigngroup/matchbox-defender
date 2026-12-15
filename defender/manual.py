@@ -56,6 +56,11 @@ def _report(out, result, verb):
     out.emit(result)
 
 
+def _source(args):
+    """'manual' from a shell; the dashboard agent passes --source dashboard."""
+    return getattr(args, "source", None) or "manual"
+
+
 def pins_active(state, now):
     """{key: expiry iso} of hand-unblocked paths the detector must leave alone."""
     return {k: v for k, v in (state.get("pins") or {}).items()
@@ -77,9 +82,9 @@ def cmd_block(args, out):
         reason = args.reason or ""
         if host + path in forced:
             reason = "forced past never_block" + ("; " + reason if reason else "")
-        recs.append(apply.make_block(host, path, ttl, now, source="manual", reason=reason))
+        recs.append(apply.make_block(host, path, ttl, now, source=_source(args), reason=reason))
     result = apply.apply_blocks(cfg, out, add=recs, dry_run=args.dry_run, force=args.force,
-                                action="block", now=now)
+                                action="block", now=now, source=_source(args))
     result["forced_never_block"] = forced
     if forced:
         out.warn("warning: blocked despite never_block (--force): %s" % ", ".join(forced))
@@ -102,7 +107,8 @@ def cmd_unblock(args, out):
     if missing and not args.pin:
         out.warn("not blocked: %s" % ", ".join(missing))
     result = apply.apply_blocks(cfg, out, remove=keys, dry_run=args.dry_run, force=args.force,
-                                action="unblock", now=now)
+                                action="unblock", now=now, source=_source(args),
+                                reason=getattr(args, "reason", "") or "")
     if args.pin and not args.dry_run:
         state = apply.load_state()
         until = iso(now + datetime.timedelta(seconds=cfg.duration))
@@ -182,7 +188,8 @@ def cmd_test(args, out):
 
 def cmd_prune(args, out):
     cfg = load_config(args)
-    result = apply.apply_blocks(cfg, out, dry_run=args.dry_run, force=args.force, action="prune")
+    result = apply.apply_blocks(cfg, out, dry_run=args.dry_run, force=args.force, action="prune",
+                                source=_source(args))
     _report(out, result, "Pruned %s" % _plural(len(result["expired"]), "expired path"))
     return EXIT_OK
 

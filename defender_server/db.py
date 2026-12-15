@@ -122,6 +122,23 @@ MIGRATIONS = [
     ALTER TABLE agents ADD COLUMN config_report TEXT;
     ALTER TABLE agents ADD COLUMN config_local TEXT;
     """,
+    # 5: remote commands (block, unblock, prune) queued for agents.
+    """
+    CREATE TABLE commands (
+        id INTEGER PRIMARY KEY,
+        agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        action TEXT NOT NULL,
+        args TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        created_by TEXT,
+        sent_at INTEGER,
+        finished_at INTEGER,
+        exit_code INTEGER,
+        output TEXT
+    );
+    CREATE INDEX commands_agent_state ON commands(agent_id, state);
+    """,
 ]
 
 
