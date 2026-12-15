@@ -48,6 +48,59 @@ MIGRATIONS = [
     );
     CREATE INDEX audit_ts ON audit(ts);
     """,
+    # 2: agent enrollment, agents and their shipped events.
+    """
+    CREATE TABLE enroll_tokens (
+        id INTEGER PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        note TEXT,
+        created INTEGER NOT NULL,
+        created_by TEXT,
+        expires INTEGER NOT NULL,
+        uses_left INTEGER NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE agents (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        hostname TEXT,
+        key_hash TEXT NOT NULL UNIQUE,
+        enrolled INTEGER NOT NULL,
+        token_id INTEGER,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        last_seen INTEGER,
+        last_ip TEXT,
+        version TEXT,
+        status_json TEXT,
+        blocks_json TEXT,
+        check_json TEXT,
+        blocked_count INTEGER NOT NULL DEFAULT 0,
+        check_worst TEXT
+    );
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY,
+        agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        ts INTEGER NOT NULL,
+        event TEXT NOT NULL,
+        host TEXT,
+        path TEXT,
+        source TEXT,
+        reason TEXT,
+        observe INTEGER NOT NULL DEFAULT 0,
+        hits INTEGER,
+        clients INTEGER,
+        duration INTEGER,
+        raw TEXT NOT NULL,
+        stream TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        received INTEGER NOT NULL,
+        UNIQUE (agent_id, stream, seq)
+    );
+    CREATE INDEX events_ts ON events(ts);
+    CREATE INDEX events_agent_ts ON events(agent_id, ts);
+    CREATE INDEX events_host_ts ON events(host, ts);
+    CREATE INDEX events_event_ts ON events(event, ts);
+    """,
 ]
 
 

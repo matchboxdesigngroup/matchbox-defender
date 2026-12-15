@@ -62,8 +62,8 @@ def not_found(app, req):
 def register(app):
     r = app.router
     r.add("GET", "/login", login_form, login=False)
-    # The login form cannot carry a session CSRF token yet; SameSite=Strict
-    # cookies and the form-action CSP cover login CSRF.
+    # The login form cannot carry a session CSRF token yet; App.handle refuses
+    # any POST whose Origin is another site, which covers login CSRF.
     r.add("POST", "/login", login_submit, login=False, csrf=False)
     r.add("POST", "/logout", logout)
     r.add("GET", "/", overview)
@@ -73,7 +73,8 @@ def register(app):
 
 def feature_modules():
     """Feature modules, each with register(app). Later issues add to this list."""
-    return []
+    from defender_server import agents
+    return [agents]
 
 
 __all__ = ["register", "csrf_field"]
