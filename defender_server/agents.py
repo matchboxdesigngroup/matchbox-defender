@@ -333,7 +333,30 @@ def token_create(app, req):
         uses = 1
     note = (req.form.get("note") or "").strip()[:200]
     token = create_token(app.db, ttl, uses, note, req.session["username"])
-    return agents_page(app, req, flash=("ok", "Enrollment token created."), token=token)
+    # Post/redirect/get: a refresh must not create another token. The new
+    # token is held in memory for this session's next page view only.
+    with _SHOW_ONCE_LOCK:
+        _SHOW_ONCE[req.session["token_hash"]] = (token, now() + 300)
+    return redirect("/agents")
+
+
+_SHOW_ONCE = {}
+_SHOW_ONCE_LOCK = __import__("threading").Lock()
+
+
+def _pop_new_token(req):
+    with _SHOW_ONCE_LOCK:
+        for key in [k for k, (_, exp) in _SHOW_ONCE.items() if exp < now()]:
+            del _SHOW_ONCE[key]
+        entry = _SHOW_ONCE.pop(req.session["token_hash"], None)
+    return entry[0] if entry else None
+
+
+def agents_list(app, req):
+    token = _pop_new_token(req)
+    if token:
+        return agents_page(app, req, flash=("ok", "Enrollment token created."), token=token)
+    return agents_page(app, req)
 
 
 def token_revoke(app, req):
@@ -480,7 +503,7 @@ def register(app):
     r = app.router
     r.add("POST", "/api/v1/enroll", api_enroll, login=False, csrf=False)
     r.add("POST", "/api/v1/sync", api_sync, login=False, csrf=False)
-    r.add("GET", "/agents", lambda app, req: agents_page(app, req))
+    r.add("GET", "/agents", agents_list)
     r.add("POST", "/agents/tokens", token_create)
     r.add("POST", "/agents/tokens/<int:id>/revoke", token_revoke)
     r.add("GET", "/agents/<int:id>", agent_detail)

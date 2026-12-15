@@ -173,11 +173,14 @@ class TestPages(AgentApiBase):
         res = self.c.get("/agents")
         self.assertIn("No agents yet", res.text)
         res = self.c.post("/agents/tokens", {"note": "<b>rollout</b>", "ttl": "1h", "uses": "10"})
-        self.assertEqual(res.status, 200)
+        self.assertEqual(res.status, 303)
+        res = self.c.get("/agents")
         self.assertIn("matchbox-defender agent enroll http://127.0.0.1", res.text)
         self.assertIn("&lt;b&gt;rollout&lt;/b&gt;", res.text)
         import re
         token = re.search(r"(mdt_[A-Za-z0-9_-]+)", res.text).group(1)
+        self.assertNotIn(token, self.c.get("/agents").text)  # shown once
+        self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM enroll_tokens"), 1)
         self.assertEqual(self.enroll(token).status, 201)
         res = self.c.get("/agents")
         self.assertIn("web-01", res.text)

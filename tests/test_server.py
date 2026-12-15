@@ -299,12 +299,17 @@ class TestLive(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
     def test_body_limit(self):
-        # Only the headers are sent: the server must answer from Content-Length
-        # alone, without reading (or waiting for) the body.
+        # The oversized body is drained, so the client reads a clean 413.
         import http.client
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.httpd.server_port, timeout=5)
+        conn.request("POST", "/login", body=b"a" * (web.MAX_BODY + 10),
+                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(conn.getresponse().status, 413)
+        conn.close()
+        # Beyond 4x the limit it is not drained: the connection is just closed.
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.httpd.server_port, timeout=5)
         conn.putrequest("POST", "/login")
-        conn.putheader("Content-Length", str(web.MAX_BODY + 10))
+        conn.putheader("Content-Length", str(web.MAX_BODY * 10))
         conn.endheaders()
         self.assertEqual(conn.getresponse().status, 413)
         conn.close()
