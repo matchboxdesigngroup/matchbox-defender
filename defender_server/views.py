@@ -73,7 +73,8 @@ def register(app):
 
 def feature_modules():
     """Feature modules, each with register(app). Later issues add to this list."""
-    return []
+    from defender_server import agents
+    return [agents]
 
 
 __all__ = ["register", "csrf_field"]
