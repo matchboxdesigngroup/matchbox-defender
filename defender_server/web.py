@@ -148,6 +148,7 @@ class App:
         self.settings = settings
         self.db = db
         self.router = Router()
+        self.log_requests = True
         from defender_server import views
         views.register(self)
 
@@ -297,6 +298,9 @@ def make_handler(app):
             except Exception:  # noqa: BLE001 - never leak a traceback to the client
                 traceback.print_exc(file=sys.stderr)
                 resp = app.error(req, 500, "")
+            finally:
+                # One thread per connection: its database handle goes with it.
+                app.db.close()
             self._send(resp, head=self.command == "HEAD")
 
         def _send(self, resp, head=False):
@@ -315,7 +319,8 @@ def make_handler(app):
         do_GET = do_POST = do_HEAD = _serve
 
         def log_message(self, fmt, *args):
-            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+            if app.log_requests:
+                sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
     return Handler
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install matchbox-defender: launcher, package, systemd unit, logrotate file
+# Install matchbox-defender: launcher, package, systemd units (watch and the
+# dashboard agent), logrotate file
 # and a commented default config. Enables nothing and touches no nginx config.
 #   sudo ./install.sh            # install
 #   PREFIX=/opt ./install.sh     # different prefix (default /usr/local)
@@ -20,9 +21,11 @@ install -m 0755 "$ROOT/bin/matchbox-defender" "$PREFIX/bin/matchbox-defender"
     || install -m 0644 "$ROOT/contrib/defender.conf.example" /etc/matchbox-defender/defender.conf
 
 if [ -d /etc/systemd/system ]; then
-    install -m 0644 "$ROOT/contrib/systemd/matchbox-defender.service" /etc/systemd/system/
-    sed -i "s|/usr/local/bin/matchbox-defender|$PREFIX/bin/matchbox-defender|" \
-        /etc/systemd/system/matchbox-defender.service
+    for unit in matchbox-defender.service matchbox-defender-agent.service; do
+        install -m 0644 "$ROOT/contrib/systemd/$unit" /etc/systemd/system/
+        sed -i "s|/usr/local/bin/matchbox-defender|$PREFIX/bin/matchbox-defender|" \
+            "/etc/systemd/system/$unit"
+    done
 fi
 [ -d /etc/logrotate.d ] && install -m 0644 "$ROOT/contrib/logrotate/matchbox-defender" /etc/logrotate.d/
 echo "Installed $("$PREFIX/bin/matchbox-defender" --version). Nothing is enabled yet; see the rollout guide in README.md."
