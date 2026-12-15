@@ -45,6 +45,8 @@ TIMEOUT = 30
 RESPONSE_HANDLERS = []
 # Functions f(agent, payload) that add fields to every sync request.
 PAYLOAD_HOOKS = []
+# Functions f(agent) called once the dashboard has acknowledged a sync.
+AFTER_SYNC = []
 
 
 def agent_conf_path():
@@ -372,6 +374,7 @@ class Agent:
         self.last_collect = {}
         self.pending_collect = {}
         self.pending_digest = None
+        self.pending_local = None
         self.outbox = {}
         self.stop = False
 
@@ -436,6 +439,8 @@ class Agent:
         for key in sent_outbox:
             if self.outbox.get(key) is sent_outbox[key]:
                 self.outbox.pop(key, None)
+        for hook in AFTER_SYNC:
+            hook(self)
         self.state.update(events=new_events_state, last_sync=iso(utcnow()), last_error=None)
         self.save_state()
         if isinstance(response, dict):
@@ -602,3 +607,14 @@ def add_arguments(p, add_flags):
 def cmd_agent(args, out):
     return {"enroll": cmd_enroll, "run": cmd_run, "status": cmd_status}[args.agent_command](
         args, out)
+
+
+def _register_features():
+    from defender import agentconfig
+    RESPONSE_HANDLERS.append(agentconfig.response_handler)
+    PAYLOAD_HOOKS.append(agentconfig.payload_hook)
+    AFTER_SYNC.append(agentconfig.after_sync)
+    STATUS_HOOKS.append(agentconfig.status_hook)
+
+
+_register_features()
