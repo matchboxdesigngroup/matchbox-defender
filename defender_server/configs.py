@@ -130,9 +130,10 @@ def attention_hook(app, at):
     for a in app.db.all("SELECT * FROM agents WHERE revoked = 0 AND config_managed = 1"):
         state, want = apply_state(app.db, a)
         if state == "failed":
-            items.append(("bad", join([link("/agents/%d/config" % a["id"], a["name"]),
-                                       " could not apply config v%d: %s" % (
-                                           want["id"], as_text(report(a).get("error"), "?"))])))
+            items.append(analytics.item(
+                "bad", a["name"], "/agents/%d/config" % a["id"],
+                " could not apply config v%d: %s" % (want["id"],
+                                                     as_text(report(a).get("error"), "?"))))
     return items
 
 

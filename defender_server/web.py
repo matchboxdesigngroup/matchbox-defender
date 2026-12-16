@@ -165,10 +165,15 @@ class App:
                 if req.path.startswith("/api/"):
                     raise HTTPError(401, "login required")
                 return redirect("/login?next=" + _safe_next(req.path))
-            if req.method == "POST" and not req.path.startswith("/api/") and not same_origin(req):
+            # Agents call /api/v1/ with a bearer key and send no Origin; every
+            # other POST comes from a browser and must be same-origin.
+            if req.method == "POST" and not req.path.startswith("/api/v1/") \
+                    and not same_origin(req):
                 raise HTTPError(403, "cross-site request refused")
             if req.method == "POST" and csrf and login:
-                if not auth.csrf_ok(req.session, req.form.get("csrf")):
+                # Forms send the token as a field, the browser app as a header.
+                submitted = req.headers.get("X-CSRF-Token") or req.form.get("csrf")
+                if not auth.csrf_ok(req.session, submitted):
                     raise HTTPError(403, "invalid or missing CSRF token; reload the page")
             return handler(self, req)
         except HTTPError as exc:
@@ -292,7 +297,7 @@ def make_handler(app):
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
-            limit = MAX_API_BODY if self.path.startswith("/api/") else MAX_BODY
+            limit = MAX_API_BODY if self.path.startswith("/api/v1/") else MAX_BODY
             if length < 0 or length > limit:
                 self.close_connection = True
                 if 0 < length <= 4 * limit:

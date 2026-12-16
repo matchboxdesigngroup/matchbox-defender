@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Dashboard JSON API** (`/api/ui/`): every dashboard page and action as
+  JSON for the coming browser app: session, login/logout, overview, agents,
+  enrollment tokens, agent detail, remote commands, events, managed config
+  and versions, audit. Session cookie auth; POSTs must be same-origin JSON
+  with the CSRF token in `X-CSRF-Token`. The HTML pages are unchanged.
+
 - **Client exclusions and burst windows**: `clients.ignore` lists error
   responses that never count (`[STATUS:]GLOB`; defaults cover the block
   editor's wp-json 401/404s, `/.well-known/` and known front-end bug URLs).

@@ -113,6 +113,27 @@ class Client:
             data["csrf"] = self.csrf
         return self.request("POST", path, data=data, **kw)
 
+    # The browser app's JSON API: /api/ui/..., CSRF token in a header.
+
+    def api(self, method, path, body=None, csrf=True, headers=None):
+        headers = dict(headers or {})
+        if method == "POST":
+            if body is None:
+                body = {}
+            if csrf and self.api_csrf:
+                headers.setdefault("X-CSRF-Token", self.api_csrf)
+        return self.request(method, "/api/ui" + path, json_body=body, headers=headers)
+
+    api_csrf = None
+
+    def api_login(self, username="admin", password=PASSWORD):
+        res = self.api("POST", "/login", {"username": username, "password": password},
+                       csrf=False)
+        if res.status != 200:
+            raise AssertionError("login failed: %d %s" % (res.status, res.text[:200]))
+        self.api_csrf = res.json()["csrf"]
+        return res
+
     def login(self, username="admin", password=PASSWORD):
         res = self.post("/login", {"username": username, "password": password, "next": "/"},
                         csrf=False)
