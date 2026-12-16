@@ -15,12 +15,14 @@ key's history, so a false positive is not punished twice. Entries older than
 state, so it survives restarts.
 """
 
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 
 from defender import apply
-from defender.common import iso, parse_iso, utcnow
+from defender.common import ToolError, iso, parse_iso, utcnow
 
 HISTORY_FILE = "history.json"
 KINDS = ("paths", "ips")
@@ -30,14 +32,47 @@ def history_path():
     return os.path.join(apply.state_dir(), HISTORY_FILE)
 
 
+def _valid(entry):
+    if not isinstance(entry, dict):
+        return None
+    try:
+        repeat = int(entry.get("repeat") or 0)
+    except (TypeError, ValueError):
+        return None
+    added, expires = entry.get("last_added"), entry.get("last_expires")
+    if not isinstance(added, str) or parse_iso(added) is None:
+        return None
+    if expires is not None and (not isinstance(expires, str) or parse_iso(expires) is None):
+        return None
+    return {"repeat": max(0, repeat), "last_added": added, "last_expires": expires}
+
+
 def load():
+    """The history; unreadable files and malformed entries count as no history."""
     try:
         with open(history_path(), encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         data = None
     data = data if isinstance(data, dict) else {}
-    return {kind: data[kind] if isinstance(data.get(kind), dict) else {} for kind in KINDS}
+    history = {}
+    for kind in KINDS:
+        raw = data.get(kind) if isinstance(data.get(kind), dict) else {}
+        history[kind] = {k: v for k, v in ((k, _valid(v)) for k, v in raw.items()) if v}
+    return history
+
+
+@contextlib.contextmanager
+def _locked():
+    """Serialise read-modify-write of history.json between the watcher and an
+    operator's unblock, so neither saves over the other's change."""
+    os.makedirs(apply.state_dir(), exist_ok=True)
+    with open(history_path() + ".lock", "a") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def save(history):
@@ -52,7 +87,7 @@ def prune(history, cfg, now):
     horizon = now - datetime.timedelta(seconds=cfg.escalation_history_days * 86400)
     for kind in KINDS:
         for key, h in list(history[kind].items()):
-            end = parse_iso((h or {}).get("last_expires")) or parse_iso((h or {}).get("last_added"))
+            end = parse_iso(h.get("last_expires")) or parse_iso(h.get("last_added"))
             if end is None or end < horizon:
                 del history[kind][key]
     return history
@@ -60,17 +95,18 @@ def prune(history, cfg, now):
 
 def repeat_for(history, kind, key, cfg, now):
     """How many times in a row this key has re-triggered, counting this one:
-    0 for a first block, or one more than last time if the last block ended
-    (or ends) no more than repeat_window before now."""
+    0 for a first block, one more than last time if the last block ended no
+    more than repeat_window before now, and the same as last time if that
+    block has not ended yet (a re-trigger during a block is not a repeat)."""
     h = history[kind].get(key)
-    if not isinstance(h, dict):
+    if h is None:
         return 0
     last_end = parse_iso(h.get("last_expires"))
-    if last_end is None:  # last block was permanent: still a repeat
-        return int(h.get("repeat") or 0) + 1
+    if last_end is None or last_end > now:  # still blocked (or permanent)
+        return h["repeat"]
     if (now - last_end).total_seconds() > cfg.escalation_repeat_window:
         return 0
-    return int(h.get("repeat") or 0) + 1
+    return h["repeat"] + 1
 
 
 def escalated(base, repeat, cfg):
@@ -100,21 +136,41 @@ def record(kind, items, cfg, now=None):
     if not items:
         return
     now = now or utcnow()
-    history = prune(load(), cfg, now)
-    for key, duration, repeat in items:
-        history[kind][key] = {
-            "repeat": int(repeat or 0), "last_added": iso(now),
-            "last_expires": iso(now + datetime.timedelta(seconds=duration)) if duration else None,
-        }
-    save(history)
-
-
-def clear(kind, keys, cfg=None, now=None):
-    """Forget keys a person unblocked by hand."""
-    history = load()
-    hit = False
-    for key in keys:
-        hit = history[kind].pop(key, None) is not None or hit
-    if hit:
+    with _locked():
+        history = prune(load(), cfg, now)
+        for key, duration, repeat in items:
+            history[kind][key] = {
+                "repeat": int(repeat or 0), "last_added": iso(now),
+                "last_expires": (iso(now + datetime.timedelta(seconds=duration))
+                                 if duration else None),
+            }
         save(history)
+
+
+def clear(kind, keys=None):
+    """Forget keys a person unblocked by hand (all of `kind` when keys is None,
+    for a flush)."""
+    with _locked():
+        history = load()
+        if keys is None:
+            hit = bool(history[kind])
+            history[kind] = {}
+        else:
+            hit = False
+            for key in keys:
+                hit = history[kind].pop(key, None) is not None or hit
+        if hit:
+            save(history)
     return hit
+
+
+def clear_quietly(kind, keys, out=None):
+    """clear(), turning a failure into a warning: the unblock already happened
+    and must still be reported (and pinned)."""
+    try:
+        return clear(kind, keys)
+    except (OSError, ToolError) as exc:
+        if out is not None:
+            out.warn("warning: could not reset repeat-block history: %s"
+                     % getattr(exc, "message", exc))
+        return False

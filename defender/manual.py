@@ -111,7 +111,7 @@ def cmd_unblock(args, out):
                                 reason=getattr(args, "reason", "") or "")
     if not args.dry_run:
         from defender import escalation
-        escalation.clear("paths", keys)  # a false positive is not punished twice
+        escalation.clear_quietly("paths", keys, out)  # a false positive is not punished twice
     if args.pin and not args.dry_run:
         state = apply.load_state()
         until = iso(now + datetime.timedelta(seconds=cfg.duration))
@@ -208,6 +208,9 @@ def cmd_flush(args, out):
     cfg = load_config(args)
     result = apply.apply_blocks(cfg, out, flush=True, dry_run=args.dry_run, force=args.force,
                                 action="flush")
+    if not args.dry_run:
+        from defender import escalation
+        escalation.clear_quietly("paths", None, out)
     _report(out, result, "Flushed")
     return EXIT_OK
 

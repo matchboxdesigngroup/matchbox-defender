@@ -656,7 +656,7 @@ def cmd_remove(args, out):
                     dry_run=args.dry_run, force=args.force, defer=args.defer)
     if not args.dry_run and result.get("removed"):
         from defender import escalation
-        escalation.clear("ips", result["removed"])
+        escalation.clear_quietly("ips", result["removed"], out)
     _say_result(out, result, _addresses)
     return EXIT_OK
 
@@ -672,6 +672,9 @@ def cmd_flush(args, out):
                         EXIT_USAGE)
     result = change(_load_cfg(args), out, lambda e: ({}, {"removed": sort_networks(e)}), "flush",
                     _source(args), dry_run=args.dry_run, force=args.force, defer=args.defer)
+    if not args.dry_run:
+        from defender import escalation
+        escalation.clear_quietly("ips", None, out)
     _say_result(out, result, _addresses)
     return EXIT_OK
 

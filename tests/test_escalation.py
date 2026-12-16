@@ -111,6 +111,55 @@ class TestHistory(StateDir):
         self.assertEqual(escalation.load(), {"paths": {}, "ips": {}})
 
 
+class TestReviewFixes(StateDir):
+    def test_retrigger_during_block_does_not_escalate(self):
+        d1, _ = self.block("ips", "203.0.113.7/32", H, at(0))
+        self.assertEqual(self.block("ips", "203.0.113.7/32", H, at(600)), (H, 0))
+        self.assertEqual(self.block("ips", "203.0.113.7/32", H, at(1200)), (H, 0))
+        # after it ends, the next one is the first repeat
+        self.assertEqual(self.block("ips", "203.0.113.7/32", H, at(1200 + H + 60))[1], 1)
+
+    def test_clear_all_for_flush(self):
+        self.block("paths", "a.test/x", 6 * H, at(0))
+        self.block("ips", "203.0.113.7/32", H, at(0))
+        self.assertTrue(escalation.clear("paths", None))
+        h = escalation.load()
+        self.assertEqual(h["paths"], {})
+        self.assertIn("203.0.113.7/32", h["ips"])
+
+    def test_malformed_entries_are_ignored(self):
+        import json
+        with open(escalation.history_path(), "w") as fh:
+            json.dump({"paths": {"h/x": {"repeat": "x", "last_added": iso(T0)},
+                                 "h/y": "oops",
+                                 "h/z": {"repeat": 2, "last_added": iso(T0),
+                                         "last_expires": iso(at(H))}},
+                       "ips": ["not", "a", "dict"]}, fh)
+        h = escalation.load()
+        self.assertEqual(list(h["paths"]), ["h/z"])
+        self.assertEqual(h["ips"], {})
+        self.assertEqual(escalation.plan("paths", "h/x", 6 * H, self.cfg, at(2 * H)), (6 * H, 0))
+        escalation.record("paths", [("h/y", 6 * H, 0)], self.cfg, at(2 * H))
+
+    def test_clear_quietly_warns_instead_of_failing(self):
+        out = mock.Mock()
+        with mock.patch.object(escalation, "save", side_effect=OSError("read-only")):
+            self.block_raw = escalation.record  # unaffected
+            escalation.record("paths", [], self.cfg)
+            with open(escalation.history_path(), "w") as fh:
+                fh.write('{"paths": {"a/x": {"repeat": 1, "last_added": "%s"}}}' % iso(T0))
+            self.assertFalse(escalation.clear_quietly("paths", ["a/x"], out))
+        out.warn.assert_called_once()
+
+    def test_clear_and_record_do_not_lose_each_other(self):
+        # record and clear both re-read inside the lock, so a clear between
+        # two records is never overwritten by a stale copy.
+        self.block("paths", "a.test/x", 6 * H, at(0))
+        escalation.clear("paths", ["a.test/x"])
+        escalation.record("paths", [("a.test/y", 6 * H, 0)], self.cfg, at(10))
+        self.assertEqual(sorted(escalation.load()["paths"]), ["a.test/y"])
+
+
 class TestConfig(unittest.TestCase):
     def test_defaults(self):
         c = parse_config("")
