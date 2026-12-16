@@ -111,11 +111,10 @@ class TestOverviewPage(unittest.TestCase):
         self.assertEqual(self.c.get("/?range=99y").status, 200)
 
     def test_attention_hook(self):
-        from defender_server.html import Markup
-        hook = lambda app, at: [("warn", Markup("custom item"))]  # noqa: E731
+        hook = lambda app, at: [analytics.item("warn", "custom", "/x", " item")]  # noqa: E731
         analytics.ATTENTION_HOOKS.append(hook)
         try:
-            self.assertIn("custom item", self.c.get("/").text)
+            self.assertIn(">custom</a> item", self.c.get("/").text)
         finally:
             analytics.ATTENTION_HOOKS.remove(hook)
 

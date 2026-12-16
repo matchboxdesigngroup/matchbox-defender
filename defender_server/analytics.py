@@ -18,8 +18,17 @@ from defender_server.web import Response
 BUCKETS = {"1h": 300, "24h": 3600, "7d": 86400, "30d": 86400}
 TOP_N = 10
 
-# Functions f(app, at) -> list of (severity, Markup) shown in "Needs attention".
+# Functions f(app, at) -> list of attention items (see `item`) shown in "Needs attention".
 ATTENTION_HOOKS = []
+
+
+def item(severity, label, href, text):
+    """One "Needs attention" line: `label` links to `href`, then `text` follows.
+
+    Plain data, so the same item renders as HTML here and as JSON for the
+    browser app. severity is "bad" or "warn".
+    """
+    return {"severity": severity, "label": label, "href": href, "text": text}
 
 
 def _range(req):
@@ -141,22 +150,21 @@ def attention(app, rng, at):
     items = []
     for a in app.db.all("SELECT * FROM agents WHERE revoked = 0 ORDER BY name"):
         state = agent_state(app.settings, a, at)
+        href = "/agents/%d" % a["id"]
         if state in ("offline", "stale"):
-            items.append(("bad" if state == "offline" else "warn", join([
-                link("/agents/%d" % a["id"], a["name"]), " is %s (last seen %s)"
-                % (state, html.ago(a["last_seen"], at))])))
+            items.append(item("bad" if state == "offline" else "warn", a["name"], href,
+                              " is %s (last seen %s)" % (state, html.ago(a["last_seen"], at))))
         if a["check_worst"] == "fail":
-            items.append(("bad", join([link("/agents/%d" % a["id"], a["name"]),
-                                       " reports a FAIL in its health check"])))
+            items.append(item("bad", a["name"], href, " reports a FAIL in its health check"))
         if state != "never" and agent_mode(a) == "stopped":
-            items.append(("warn", join([link("/agents/%d" % a["id"], a["name"]),
-                                        ": the watch daemon is not running"])))
+            items.append(item("warn", a["name"], href, ": the watch daemon is not running"))
     for event, label in (("circuit_breaker", "circuit-breaker trips"),
                          ("apply_failed", "failed nginx applies")):
         n = count(app.db, at, event=event, range=rng)
         if n:
-            items.append(("bad", join([events_link("%d %s" % (n, label), event=event, range=rng),
-                                       " in the last %s" % rng])))
+            items.append(item("bad", "%d %s" % (n, label),
+                              html.url("/events", **EventFilter(event=event, range=rng).params()),
+                              " in the last %s" % rng))
     for hook in ATTENTION_HOOKS:
         items.extend(hook(app, at))
     return items
@@ -190,9 +198,11 @@ def overview(app, req):
     items = attention(app, rng, at)
     if items:
         body += tag("h2", "Needs attention")
-        body += tag("ul", join(tag("li", join([tag("span", sev.upper() if sev == "bad" else "WARN",
-                                                   class_="badge " + sev), " ", text]))
-                               for sev, text in items), class_="attention card")
+        body += tag("ul", join(tag("li", join([
+            tag("span", "BAD" if it["severity"] == "bad" else "WARN",
+                class_="badge " + it["severity"]),
+            " ", link(it["href"], it["label"]), it["text"]])) for it in items),
+            class_="attention card")
 
     series, size = timeline(db, rng, at)
     per = "5 minutes" if size == 300 else "hour" if size == 3600 else "day"

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Dashboard JSON API** (`/api/ui/`): every dashboard page and action as
+  JSON for the coming browser app: session, login/logout, overview, agents,
+  enrollment tokens, agent detail, remote commands, events, managed config
+  and versions, fleet blocks, audit. Session cookie auth; POSTs must be same-origin JSON
+  with the CSRF token in `X-CSRF-Token`. The HTML pages are unchanged.
+
 - **Fleet IP blocks** (`[fleet]`): with `share = true` a server's automatic
   IP blocks are marked `shared` and the dashboard relays them to every server
   with `mode = observe|enforce` (default `off`), which applies them as
