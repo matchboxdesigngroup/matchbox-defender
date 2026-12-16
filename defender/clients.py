@@ -18,6 +18,7 @@ Like Detector it is pure and I/O-free: time comes from the records, so live
 `watch` and offline `analyze` run exactly the same code.
 """
 
+import fnmatch
 import ipaddress
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -51,17 +52,21 @@ class ClientBlock:
     def reason(self):
         what = {"dynamic": "dynamic requests", "errors": "error responses",
                 "unique_404": "distinct 404 paths", "denied": "requests denied by rule",
-                "limit_req": "requests over a rate limit"}.get(self.rule, self.rule)
+                "limit_req": "requests over a rate limit",
+                "dynamic_burst": "dynamic requests", "abandon_burst": "abandoned (499) requests",
+                }.get(self.rule, self.rule)
         return "%d %s in %ds" % (self.count, what, self.window)
 
 
 class _Client:
     __slots__ = ("dynamic", "errors", "denied", "limited", "missing", "last_seen", "hosts",
-                 "paths", "uas")
+                 "paths", "uas", "burst", "abandoned")
 
     def __init__(self):
         self.dynamic = deque()
         self.errors = deque()
+        self.burst = deque()           # dynamic requests in the short burst window
+        self.abandoned = deque()       # 499s in the short burst window
         self.denied = deque()          # "access forbidden by rule" (error log)
         self.limited = deque()         # "limiting requests" (error log)
         self.missing = OrderedDict()   # (host, path) -> last 404 ts, oldest first
@@ -167,6 +172,17 @@ class ClientDetector:
 
     ignore_zones = frozenset()
 
+    def ignored(self, rec):
+        """True for an error response `clients.ignore` exempts: editor REST
+        calls, .well-known lookups, known front-end bug URLs."""
+        for status, pattern in self.cfg.clients_ignore:
+            if status is not None and status != rec.status:
+                continue
+            if fnmatch.fnmatchcase(rec.path or "", pattern) or \
+                    fnmatch.fnmatchcase(rec.raw_target or "", pattern):
+                return True
+        return False
+
     def set_exempt(self, networks):
         """Networks never counted on top of ip.never_block (the rate whitelist)."""
         nets = []
@@ -221,7 +237,8 @@ class ClientDetector:
         if self._skipped(net) or self._covered(net, ts):
             return []
         dynamic = not is_static(rec.path, self.cfg.clients_static)
-        error = rec.status >= 400
+        # 499 (the client gave up) counts as an error, as in Wazuh's rules.
+        error = rec.status >= 400 and not self.ignored(rec)
         if not (dynamic or error):
             self._sweep(ts)
             return []
@@ -231,13 +248,20 @@ class ClientDetector:
         _note(c.paths, rec.path)
         _note(c.uas, rec.user_agent)
         events = []
-        if dynamic:
+        burst = self.cfg.clients_burst_window
+        if dynamic and burst:
+            events += self._count(cidr, c, c.burst, ts, "dynamic_burst",
+                                  self.cfg.clients_dynamic_burst, burst)
+        if rec.status == 499 and burst and not events:
+            events += self._count(cidr, c, c.abandoned, ts, "abandon_burst",
+                                  self.cfg.clients_abandon_burst, burst)
+        if dynamic and not events:
             events += self._count(cidr, c, c.dynamic, ts, "dynamic",
                                   self.cfg.clients_dynamic_threshold)
         if error and not events:
             events += self._count(cidr, c, c.errors, ts, "errors",
                                   self.cfg.clients_error_threshold)
-        if not events and dynamic and rec.status in self.cfg.statuses and rec.host \
+        if not events and dynamic and error and rec.status in self.cfg.statuses and rec.host \
                 and rec.path and not self.cfg.is_never_block(rec.host, rec.path):
             events += self._unique(cidr, c, (rec.host, rec.path), ts)
         self._sweep(ts)

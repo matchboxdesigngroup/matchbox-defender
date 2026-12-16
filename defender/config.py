@@ -54,6 +54,16 @@ DEFAULTS = {
         "dynamic_threshold": "120",
         "error_threshold": "30",
         "unique_404": "10",
+        # A short window for floods the minute-long counters average away.
+        "burst_window": "10s",
+        "dynamic_burst": "60",       # dynamic requests within burst_window
+        "abandon_burst": "20",       # 499s (client gave up) within burst_window
+        # Error responses that never count: [STATUS:]GLOB on the path (or the
+        # raw request target). Editor REST calls, ACME/.well-known lookups and
+        # known front-end bug URLs.
+        "ignore": "401:/wp-json/* 404:/wp-json/wp/v2/* /.well-known/* */undefinedwc/store/* "
+                  "*.jpg?*[0-9]w* *.jpeg?*[0-9]w* *.png?*[0-9]w* *.webp?*[0-9]w* "
+                  "*.jpg%20* *.jpeg%20* *.png%20* *.webp%20*",
         # From the error log: requests refused by a `deny` rule, and requests
         # shed by limit_req (site cap zones excepted).
         "deny_threshold": "20",
@@ -151,6 +161,10 @@ class Config:
     clients_dynamic_threshold: int = 120
     clients_error_threshold: int = 30
     clients_unique_404: int = 10
+    clients_burst_window: int = 10
+    clients_dynamic_burst: int = 60
+    clients_abandon_burst: int = 20
+    clients_ignore: tuple = ()
     clients_deny_threshold: int = 20
     clients_deny_window: int = 120
     clients_limit_req_threshold: int = 30
@@ -252,6 +266,10 @@ class Config:
                 "dynamic_threshold": self.clients_dynamic_threshold,
                 "error_threshold": self.clients_error_threshold,
                 "unique_404": self.clients_unique_404,
+                "burst_window": d(self.clients_burst_window),
+                "dynamic_burst": self.clients_dynamic_burst,
+                "abandon_burst": self.clients_abandon_burst,
+                "ignore": " ".join(("%d:%s" % (s, g)) if s else g for s, g in self.clients_ignore),
                 "deny_threshold": self.clients_deny_threshold,
                 "deny_window": d(self.clients_deny_window),
                 "limit_req_threshold": self.clients_limit_req_threshold,
@@ -324,6 +342,23 @@ def _never_block(errors, value):
             continue
         entries.append(NeverBlock(pattern, host))
     return tuple(entries)
+
+
+def _client_ignore(errors, value):
+    out = []
+    for item in value.split():
+        status, sep, glob_ = item.partition(":")
+        if sep and status.isdigit() and glob_:
+            n = int(status)
+            if not 400 <= n <= 599:
+                errors.append("clients.ignore: %r: status must be 4xx or 5xx" % item)
+                continue
+            out.append((n, glob_))
+        elif item.startswith(("/", "*")):
+            out.append((None, item))
+        else:
+            errors.append("clients.ignore: %r must be /glob, *glob or STATUS:glob" % item)
+    return tuple(out)
 
 
 def _networks(errors, key, value):
@@ -460,6 +495,10 @@ def parse_config(text, source="<config>"):
         clients_error_threshold=_int(errors, "clients.error_threshold",
                                      clients["error_threshold"], 2),
         clients_unique_404=_int(errors, "clients.unique_404", clients["unique_404"], 2),
+        clients_burst_window=_duration(errors, "clients.burst_window", clients["burst_window"]),
+        clients_dynamic_burst=_int(errors, "clients.dynamic_burst", clients["dynamic_burst"], 2),
+        clients_abandon_burst=_int(errors, "clients.abandon_burst", clients["abandon_burst"], 2),
+        clients_ignore=_client_ignore(errors, clients["ignore"]),
         clients_deny_threshold=_int(errors, "clients.deny_threshold", clients["deny_threshold"], 2),
         clients_deny_window=_duration(errors, "clients.deny_window", clients["deny_window"]),
         clients_limit_req_threshold=_int(errors, "clients.limit_req_threshold",

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Client exclusions and burst windows**: `clients.ignore` lists error
+  responses that never count (`[STATUS:]GLOB`; defaults cover the block
+  editor's wp-json 401/404s, `/.well-known/` and known front-end bug URLs).
+  New short-window rules `dynamic_burst` (60) and `abandon_burst` (20 499s)
+  within `burst_window` (10s). 499s count toward the error rate.
+
 - **PHP-FPM saturation signal** (`logs.fpm`, default
   `/var/log/php*-fpm.log`): `watch` follows FPM's log and feeds "reached
   pm.max_children" (holds the site at the trigger for two sustain periods)

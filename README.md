@@ -87,6 +87,10 @@ window = 60s
 dynamic_threshold = 120   ; page requests (not static files) from one client...
 error_threshold = 30      ; ...or 4xx/5xx responses to it, across all sites
 unique_404 = 10           ; ...or 404/410s for this many distinct paths
+burst_window = 10s        ; a short window for floods the minute averages away:
+dynamic_burst = 60        ; ...this many dynamic requests in it
+abandon_burst = 20        ; ...or this many 499s (the client gave up)
+; ignore = 401:/wp-json/* 404:/wp-json/wp/v2/* /.well-known/* ...  errors never counted
 deny_threshold = 20       ; error log: "access forbidden by rule" per client...
 deny_window = 120s
 limit_req_threshold = 30  ; ...and "limiting requests" (not site cap zones)
@@ -162,6 +166,15 @@ With `host_from = nginx`, each log is mapped to its site's first
   addresses in `ip.never_block` or the rate whitelist, and ignore 429/444
   responses. A client a guard refuses is not tried again until
   `clients.duration` has passed.
+- Two short-window rules catch floods the minute-long counters average
+  away: `clients.dynamic_burst` (60) dynamic requests or
+  `clients.abandon_burst` (20) 499s within `clients.burst_window` (10s).
+  499s also count toward `error_threshold`. Error responses matching
+  `clients.ignore` never count (as error or unique-404): by default 401 on
+  `/wp-json/*` and 404 on `/wp-json/wp/v2/*` (the block editor), anything
+  under `/.well-known/`, and known front-end bug URLs (`undefinedwc/store/`,
+  `srcset` fragments like `.jpg%20800w`). Entries are `[STATUS:]GLOB` on the
+  path or the raw request target.
 - `watch` also follows the error logs (`logs.error`) for two signals the
   access-log counters cannot see: requests refused by a `deny` rule
   ("access forbidden by rule", `clients.deny_threshold` 20 in 120s) and
