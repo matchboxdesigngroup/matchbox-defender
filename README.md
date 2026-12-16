@@ -229,18 +229,22 @@ counters miss them. `[signatures]` blocks a client that matches one of these
 |------|---------|---------|
 | `login` | POST to `wp-login.php` or `xmlrpc.php` | 10 in 30s |
 | `fingerprint` | plugin/theme `readme.txt` / `changelog.txt`, `/readme.html` | 3 in 120s |
-| `user_enum` | `wp-json/wp/v2/users`, `rest_route=/wp/v2/users`, `?author=N` (never `users/me`) | 10 in 30s |
+| `user_enum` | `wp-json/wp/v2/users`, `rest_route=/wp/v2/users`, `?author=N` (never `users/me`, nor the block editor's `who=authors` / `context=edit`) | 10 in 30s |
 | `foreign_stack` | `.asp(x)`, `.jsp`, `.cfm`, `.cgi`, `/_vti_bin/`, `/cgi-bin/`, `/administrator/`, `/typo3/`, `/bitrix/`, `/phpmyadmin` ... | 6 in 120s |
-| `admin_ajax` | `admin-ajax.php` | 30 in 60s |
+| `admin_ajax` | `admin-ajax.php` answered 4xx/5xx (heartbeat and plugins make many that succeed) | 30 in 60s |
 
 Set `NAME = off` to turn one off, `NAME = 5/1m` to change it, or add your
 own with `NAME = THRESHOLD/WINDOW` and `NAME.pattern = REGEX` (case
-insensitive, on the path and query; `NAME.methods = POST` to limit it).
+insensitive, on the path and query; `NAME.methods = POST`,
+`NAME.exclude = REGEX` and `NAME.errors = yes` narrow it). Targets are
+matched after decoding percent-escapes, collapsing `//` and dropping an
+absolute-form `http://host`, so `/%77p-login.php` is `/wp-login.php`.
 Blocks go through the same guards and circuit breaker as `ip add`, and
 `ip.never_block` and the rate whitelist are never blocked. A sweep spread
 over many clients raises one `site_pressure` event (reason
 `signature:<name>`) when a site sees `threshold x site_factor` matches in the
-window. Starts in `mode = observe`. The `wordpress_logged_in_` cookie is not
+window; the load controller acts on it only once `signatures.mode` is
+`enforce`. Starts in `mode = observe`. The `wordpress_logged_in_` cookie is not
 in nginx's access log formats, so logged-in users are not told apart here;
 whitelist an office or editor address with `rate allow` if needed.
 `analyze` lists would-be signature blocks.

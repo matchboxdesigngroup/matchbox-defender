@@ -444,7 +444,10 @@ class Watcher:
                 log("warn", "site under pressure", host=e.host, reason=e.reason, count=e.count)
                 events.emit("site_pressure", host=e.host, hits=e.count, window=e.window,
                             reason=e.reason, observe=self.observe)
-                if self.cfg.load_mode != "off":
+                # Probe sweeps feed the load controller only once signatures
+                # are enforced: observing them must not cap a site.
+                if self.cfg.load_mode != "off" and not (
+                        e.reason.startswith("signature:") and self.cfg.signatures_mode != "enforce"):
                     self.lctl.feed_pressure(e)
                 continue
             if isinstance(e, BlockDecision):

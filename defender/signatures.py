@@ -17,6 +17,7 @@ Pure and I/O-free, like the other detectors.
 """
 
 import re
+from urllib.parse import unquote
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 
@@ -35,11 +36,29 @@ class Signature:
     threshold: int
     window: int
     methods: frozenset = frozenset()     # empty: every method
+    exclude: str = ""                    # a regex that, if it also matches, does not count
+    errors: bool = False                 # count only 4xx/5xx responses
 
-    def matches(self, method, target):
+    def matches(self, method, target, status=None):
         if self.methods and (method or "").upper() not in self.methods:
             return False
-        return bool(_compiled(self.pattern).search(target or ""))
+        if self.errors and (status is None or status < 400):
+            return False
+        if not _compiled(self.pattern).search(target):
+            return False
+        return not (self.exclude and _compiled(self.exclude).search(target))
+
+
+ABSOLUTE_RE = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*", re.I)
+
+
+def normalise_target(target):
+    """The form signatures match: the scheme and host of an absolute-form
+    target stripped, percent-escapes decoded (twice, for double encoding)
+    and runs of slashes collapsed, so `//wp%2Dlogin.php` is `/wp-login.php`."""
+    t = ABSOLUTE_RE.sub("", target or "") or "/"
+    t = unquote(unquote(t))
+    return re.sub(r"/{2,}", "/", t)
 
 
 _CACHE = {}
@@ -52,21 +71,27 @@ def _compiled(pattern):
     return rx
 
 
-# (pattern, methods, default "threshold/window")
-SEP = r"(?:/|%2f)"
+# name -> (pattern, methods, default "threshold/window", exclude, errors only).
+# Patterns see the normalised target (see normalise_target).
 BUILTIN = {
-    "login": (r"^(?:/[^?#]*)?/(?:wp-login|xmlrpc)\.php(?:[?#]|$)", "POST", "10/30s"),
+    "login": (r"^(?:/[^?#]*)?/(?:wp-login|xmlrpc)\.php(?:[/?#]|$)", "POST", "10/30s", "", False),
     "fingerprint": (r"^(?:/[^?#]*)?/wp-content/(?:plugins|themes)/[^/?#]+/"
-                    r"(?:readme|changelog)\.txt(?:[?#]|$)|^/readme\.html(?:[?#]|$)", "", "3/120s"),
+                    r"(?:readme|changelog)\.txt(?:[?#]|$)|^/readme\.html(?:[?#]|$)", "", "3/120s",
+                    "", False),
+    # The block editor lists authors (who=authors) and loads users with
+    # context=edit; those are logged-in editors, not enumeration.
     "user_enum": (r"/wp-json/wp/v2/users(?!/me(?:[/?#]|$))(?:[/?#]|$)"
-                  r"|[?&]rest_route=%(s)swp%(s)sv2%(s)susers(?!%(s)sme(?:[&#]|$))(?:[&#/%%]|$)"
-                  r"|[?&]author=\d+(?:[&#]|$)" % {"s": SEP}, "", "10/30s"),
+                  r"|[?&]rest_route=/wp/v2/users(?!/me(?:[&#/]|$))(?:[&#/?]|$)"
+                  r"|[?&]author=\d+(?:[&#]|$)", "", "10/30s",
+                  r"[?&](?:who=authors|context=edit)(?:[&#]|$)", False),
     "foreign_stack": (r"^[^?#]*\.(?:aspx?|jsp|jspa|do|cfm|cgi|pl)(?:[?#;]|$)"
                       r"|^[^?#]*/(?:_vti_bin|_vti_pvt|cgi-bin)/"
                       r"|^/(?:administrator|typo3|bitrix|phpmyadmin|pma|manager/html|owa|"
                       r"ecp|autodiscover|solr|actuator|console|webui|vendor/phpunit)(?:[/?#]|$)",
-                      "", "6/120s"),
-    "admin_ajax": (r"^(?:/[^?#]*)?/wp-admin/admin-ajax\.php(?:[?#]|$)", "", "30/60s"),
+                      "", "6/120s", "", False),
+    # Only failing calls: heartbeat, page builders and shop fragments make
+    # many successful admin-ajax requests; probes for unknown actions get 400.
+    "admin_ajax": (r"^(?:/[^?#]*)?/wp-admin/admin-ajax\.php(?:[/?#]|$)", "", "30/60s", "", True),
 }
 
 
@@ -110,8 +135,8 @@ class SignatureDetector:
         if self.cfg.signatures_mode == "off" or rec.client is None or rec.time is None \
                 or rec.status in MITIGATED:
             return []
-        target = rec.raw_target or rec.path
-        sigs = [s for s in self.cfg.signatures if s.matches(rec.method, target)]
+        target = normalise_target(rec.raw_target or rec.path)
+        sigs = [s for s in self.cfg.signatures if s.matches(rec.method, target, rec.status)]
         if not sigs:
             return []
         if self.is_exempt(rec.client):
@@ -187,18 +212,21 @@ def parse_section(errors, raw, parse_duration):
     """[signatures] -> (mode, duration, site_factor, tuple of Signatures).
 
     Keys: mode, duration, site_factor; NAME = THRESHOLD/WINDOW or off for a
-    built-in or custom signature; NAME.pattern = regex and NAME.methods =
-    GET POST ... for a custom one (or to override a built-in).
+    built-in or custom signature; NAME.pattern = regex, NAME.exclude = regex,
+    NAME.methods = GET POST ... and NAME.errors = yes|no for a custom one (or
+    to override a built-in).
     """
-    specs, patterns, methods = {}, {}, {}
+    specs, patterns, methods, excludes, errs = {}, {}, {}, {}, {}
     for key, value in raw.items():
         if key in ("mode", "duration", "site_factor"):
             continue
         name, _, attr = key.partition(".")
-        if not NAME_RE.match(name) or attr not in ("", "pattern", "methods"):
+        tables = {"": specs, "pattern": patterns, "methods": methods, "exclude": excludes,
+                  "errors": errs}
+        if not NAME_RE.match(name) or attr not in tables:
             errors.append("unknown key signatures.%s" % key)
             continue
-        {"": specs, "pattern": patterns, "methods": methods}[attr][name] = value.strip()
+        tables[attr][name] = value.strip()
     sigs = []
     for name in sorted(set(BUILTIN) | set(specs) | set(patterns)):
         builtin = BUILTIN.get(name)
@@ -213,10 +241,25 @@ def parse_section(errors, raw, parse_duration):
         if pattern is None:
             errors.append("signatures.%s: a custom signature needs %s.pattern" % (name, name))
             continue
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            errors.append("signatures.%s.pattern: %s" % (name, exc))
+        exclude = excludes.get(name, builtin[3] if builtin else "")
+        bad = False
+        for attr, rx in (("pattern", pattern), ("exclude", exclude)):
+            try:
+                re.compile(rx)
+            except re.error as exc:
+                errors.append("signatures.%s.%s: %s" % (name, attr, exc))
+                bad = True
+        if bad:
+            continue
+        err_text = errs.get(name)
+        if err_text is None:
+            errors_only = builtin[4] if builtin else False
+        elif err_text.lower() in ("yes", "true", "on", "1"):
+            errors_only = True
+        elif err_text.lower() in ("no", "false", "off", "0"):
+            errors_only = False
+        else:
+            errors.append("signatures.%s.errors: expected yes or no, got %r" % (name, err_text))
             continue
         m = SPEC_RE.match(spec)
         if not m:
@@ -234,6 +277,6 @@ def parse_section(errors, raw, parse_duration):
             continue
         meth = methods.get(name, builtin[1] if builtin else "")
         sigs.append(Signature(name, pattern, threshold, window,
-                              frozenset(x.upper() for x in meth.split())))
+                              frozenset(x.upper() for x in meth.split()), exclude, errors_only))
     return tuple(sigs)
 

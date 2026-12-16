@@ -196,8 +196,11 @@ class Config:
             if builtin is None or builtin[0] != s.pattern:
                 out[name + ".pattern"] = s.pattern
             if builtin is None or frozenset(builtin[1].split()) != s.methods:
-                if s.methods:
-                    out[name + ".methods"] = " ".join(sorted(s.methods))
+                out[name + ".methods"] = " ".join(sorted(s.methods))
+            if (builtin[3] if builtin else "") != s.exclude:
+                out[name + ".exclude"] = s.exclude
+            if (builtin[4] if builtin else False) != s.errors:
+                out[name + ".errors"] = "yes" if s.errors else "no"
         return out
 
     def as_ini_dict(self):

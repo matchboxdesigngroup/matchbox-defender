@@ -55,7 +55,11 @@ EDGES = [
     ("foreign_stack", lambda i: ("/_vti_bin/x%d" % i, "GET"), 6, 120),
     ("foreign_stack", lambda i: ("/administrator/index.php", "GET"), 6, 120),
     ("foreign_stack", lambda i: ("/bitrix/admin/", "GET"), 6, 120),
-    ("admin_ajax", lambda i: ("/wp-admin/admin-ajax.php?action=x", "POST"), 30, 60),
+    ("admin_ajax", lambda i: ("/wp-admin/admin-ajax.php?action=x", "POST", 400), 30, 60),
+    ("login", lambda i: ("/wp-login.php/", "POST"), 10, 30),
+    ("login", lambda i: ("/%77p-login.php", "POST"), 10, 30),
+    ("login", lambda i: ("http://shop.example/xmlrpc.php", "POST"), 10, 30),
+    ("foreign_stack", lambda i: ("//administrator/", "GET"), 6, 120),
 ]
 
 
@@ -79,6 +83,17 @@ class TestDefaults(unittest.TestCase):
         recs = [rec(i, t) for i in range(30) for t in
                 ("/wp-json/wp/v2/users/me", "/?rest_route=/wp/v2/users/me",
                  "/wp-json/wp/v2/users/me?context=edit")]
+        self.assertEqual(run(SignatureDetector(cfg()), recs), [])
+
+    def test_block_editor_user_lookups_do_not_count(self):
+        recs = [rec(i, t) for i in range(30) for t in
+                ("/wp-json/wp/v2/users?context=view&who=authors&per_page=50",
+                 "/wp-json/wp/v2/users/3?context=edit",
+                 "/?rest_route=/wp/v2/users&who=authors")]
+        self.assertEqual(run(SignatureDetector(cfg()), recs), [])
+
+    def test_successful_admin_ajax_does_not_count(self):
+        recs = [rec(i * 0.5, "/wp-admin/admin-ajax.php", "POST", 200) for i in range(200)]
         self.assertEqual(run(SignatureDetector(cfg()), recs), [])
 
     def test_get_wp_login_does_not_count(self):
@@ -159,7 +174,8 @@ class TestBehaviour(unittest.TestCase):
 class TestConfig(unittest.TestCase):
     def test_override_disable_and_custom(self):
         c = parse_config("[signatures]\nmode = enforce\nlogin = 5/1m\nadmin_ajax = off\n"
-                         "envfile = 2/5m\nenvfile.pattern = /\\.env(?:$|[?#])\n")
+                         "envfile = 2/5m\nenvfile.pattern = /\\.env(?:$|[?#])\n"
+                         "user_enum.exclude = \nadmin_ajax.errors = no\n")
         sigs = {s.name: s for s in c.signatures}
         self.assertEqual((sigs["login"].threshold, sigs["login"].window), (5, 60))
         self.assertEqual(sigs["login"].methods, frozenset({"POST"}))
@@ -169,18 +185,33 @@ class TestConfig(unittest.TestCase):
         self.assertEqual((show["admin_ajax"], show["envfile.pattern"]), ("off", "/\\.env(?:$|[?#])"))
         again = parse_config("[signatures]\n" + "".join("%s = %s\n" % kv for kv in show.items()))
         self.assertEqual(again.signatures, c.signatures)
+        self.assertEqual(sigs["user_enum"].exclude, "")
 
     def test_errors(self):
         with self.assertRaises(ConfigError) as ctx:
-            parse_config("[signatures]\nlogin = lots\nnew = 3/1m\nbad.thing = x\n"
+            parse_config("[signatures]\nlogin = lots\nnew = 3/1m\nbad.thing = x\nlogin.errors = maybe\n"
                          "rx = 1/1m\nrx.pattern = (\nmode = sometimes\n")
         msg = str(ctx.exception)
         for part in ("signatures.login", "signatures.new", "signatures.bad.thing",
-                     "signatures.rx.pattern", "signatures.mode"):
+                     "signatures.rx.pattern", "signatures.mode", "signatures.login.errors"):
             self.assertIn(part, msg)
 
 
 class TestWatch(unittest.TestCase):
+    def test_observed_signature_pressure_does_not_reach_the_load_controller(self):
+        from defender import watch
+        w = watch.Watcher.__new__(watch.Watcher)
+        w.observe, w.breaker_open = False, False
+        w.lctl = mock.Mock()
+        sp = SitePressure(HOST, "signature:login", 50, 30, 0.0)
+        with mock.patch("defender.events.emit"):
+            w.cfg = cfg("[load]\nmode = enforce\n")
+            w.handle([sp])
+            w.lctl.feed_pressure.assert_not_called()
+            w.cfg = cfg("[load]\nmode = enforce\n[signatures]\nmode = enforce\n")
+            w.handle([sp])
+            w.lctl.feed_pressure.assert_called_once()
+
     def test_signature_blocks_use_their_source_duration_and_mode(self):
         from defender import watch
         w = watch.Watcher.__new__(watch.Watcher)
