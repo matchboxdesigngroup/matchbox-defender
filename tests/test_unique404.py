@@ -171,6 +171,7 @@ class TestConfigAndWiring(unittest.TestCase):
         from defender import watch
         w = watch.Watcher.__new__(watch.Watcher)
         w.observe, w.breaker_open = False, False
+        w.cfg, w.lctl = cfg(), mock.Mock()
         with mock.patch("defender.events.emit") as emit:
             w.handle([SitePressure(HOST, "unique_404", 50, 60, 0.0)])
         args, kw = emit.call_args

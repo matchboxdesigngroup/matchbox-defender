@@ -283,6 +283,7 @@ class TestWatchIntegration(unittest.TestCase):
         w.det = SimpleNamespace(feed=lambda r: [])
         w.sdet = SimpleNamespace(feed=lambda r: [])
         w.cdet = mock.Mock()
+        w.lctl = mock.Mock()
         w.feed(rec(0))
         w.cdet.feed.assert_not_called()
 

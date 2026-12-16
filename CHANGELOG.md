@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Load controller** (`[load]` mode, trigger, sustain, calm,
+  max_auto_level): `watch` counts 499s, 5xx, upstream timeouts from the
+  error log and `site_pressure` signals per site. A site at or over
+  `trigger` (20/min) for `sustain` (60s) is capped, then the server's rate
+  level goes up one step (at most `max_auto_level`, strict; never over a
+  manual level). After `calm` (15m) under half the trigger it steps back,
+  level first and cap last, and only undoes its own caps. Steps use source
+  `load`, write the usual `site_cap` / `rate_level` events and share the
+  rate circuit breaker. Starts in `mode = observe`.
+
 - **Site caps** (`rate cap HOST [--rate R]`, `rate uncap HOST`): limit a
   site's total dynamic requests, so a flood spread over many clients gets a
   fast 429 instead of queueing on PHP. Static files and logged-in WordPress
