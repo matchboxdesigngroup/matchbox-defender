@@ -229,6 +229,19 @@ limit file's `limit_req_status`; `rate cap` writes that file at level `off`
 if it does not exist yet. Automatic cap changes share the
 `rate.max_auto_changes_per_hour` circuit breaker; manual ones do not count.
 
+`rate cap` refuses a name that is not the first `server_name` of a running
+server block (an alias is mapped to its block's first name), since
+`$server_name` is the only name a cap can match. Known limits:
+
+- nginx only passes http-level `limit_req` to a server or location with none
+  of its own. `rate cap` warns when the site already has one; the cap does
+  not apply inside it.
+- The static and logged-in exemptions are decided from the request, before
+  `try_files` runs. A request for a missing `/x.js` that falls back to
+  `index.php`, or one carrying a forged `wordpress_logged_in_` cookie, is
+  not counted. The per-client rules (`[clients]`, including `unique_404`)
+  still see those clients.
+
 ## Commands
 
 | Command | Purpose |

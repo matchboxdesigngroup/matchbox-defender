@@ -45,7 +45,7 @@ class TestRendering(unittest.TestCase):
         text = sc.generate_config({}, {"css", "png", "bad ext;"})
         self.assertIn('"~*\\.(css|png)$" 1;', text)
         self.assertNotIn("bad ext", text)
-        self.assertIn('"~wordpress_logged_in_" 1;', text)
+        self.assertIn("wordpress_logged_in_[0-9a-f]{32}", text)
 
     def test_generated_header_is_ignored_for_sameness(self):
         a = sc.generate_config({"x.example": 10}, STATIC, datetime.datetime(2026, 1, 1))
@@ -64,6 +64,36 @@ class TestRendering(unittest.TestCase):
         for bad in ("", "a b", 'x";', "$host", "x" * 300):
             with self.assertRaises(ToolError):
                 sc.normalise_host(bad)
+
+    def test_logged_in_cookie_shape(self):
+        pat = re.compile(sc.LOGGED_IN_RE[1:])
+        real = "wordpress_logged_in_%s=admin%%7C1765000000%%7Ctok%%7Chmac" % ("a" * 32)
+        self.assertTrue(pat.search(real))
+        self.assertTrue(pat.search("x=1; " + real.replace("%7C", "|")))
+        for fake in ("wordpress_logged_in_x=1", "q=wordpress_logged_in_%s=a|1|" % ("a" * 32),
+                     "wordpress_logged_in_%s=nope" % ("a" * 32)):
+            self.assertFalse(pat.search(fake), fake)
+
+    def test_nginx_sites_and_resolve_host(self):
+        dump = ("# configuration file /etc/nginx/nginx.conf:\n"
+                "http {\n"
+                " server { server_name shop.example www.shop.example; }\n"
+                " server { server_name blog.example; location ~ \\.php$ { limit_req zone=x; } }\n"
+                " server { server_name _; }\n"
+                "}\n")
+        primary, aliases, own = sc.nginx_sites(dump)
+        self.assertEqual(primary, {"shop.example", "blog.example"})
+        self.assertEqual(aliases, {"www.shop.example": "shop.example"})
+        self.assertEqual(own, {"blog.example"})
+        self.assertEqual(sc.resolve_host("shop.example", dump), ("shop.example", []))
+        host, warn = sc.resolve_host("www.shop.example", dump)
+        self.assertEqual(host, "shop.example")
+        self.assertIn("alias", warn[0])
+        self.assertIn("own limit_req", sc.resolve_host("blog.example", dump)[1][0])
+        with self.assertRaises(ToolError):
+            sc.resolve_host("typo.example", dump)
+        self.assertEqual(sc.resolve_host("typo.example", dump, force=True)[0], "typo.example")
+        self.assertEqual(sc.resolve_host("x.example", ""), ("x.example", []))
 
     @unittest.skipUnless(NGINX, "nginx not installed")
     def test_real_nginx_accepts_it(self):
@@ -121,6 +151,13 @@ class TestChange(CapBase):
         self.assertIn("limit_req_status 429;", text)
         self.assertIn("level: off", text)
         self.assertNotIn("limit_req_status", self.read(self.capconf))
+
+    def test_missing_rate_file_is_written_at_off_whatever_the_state_says(self):
+        rl.apply_level("strict", cfg=self.cfg, out=Out(quiet=True))
+        os.unlink(self.conf)
+        self.cap()
+        self.assertIn("level: off", self.read(self.conf))
+        self.assertNotIn("limit_req zone=perip", self.read(self.conf))
 
     def test_existing_rate_file_is_left_alone(self):
         rl.apply_level("strict", cfg=self.cfg, out=Out(quiet=True))

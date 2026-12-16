@@ -315,7 +315,12 @@ sleep 3
 n=$(flood a.test /index.php); [ "$n" -gt 100 ] && ok "flood of a capped PHP page gets 429s ($n/300)" || bad "capped flood" "$n 429s"
 n=$(flood a.test /style.css); check "static files on the capped site are never capped" "$n" "0"
 n=$(flood b.test /index.php); check "an uncapped site is unaffected" "$n" "0"
-n=$(flood a.test /index.php "wordpress_logged_in_abc=1"); check "logged-in WordPress users are exempt" "$n" "0"
+n=$(flood a.test /index.php "wordpress_logged_in_0123456789abcdef0123456789abcdef=admin%7C1765000000%7Ct%7Ch"); check "logged-in WordPress users are exempt" "$n" "0"
+sleep 3
+n=$(flood a.test /index.php "wordpress_logged_in_x=1"); [ "$n" -gt 100 ] && ok "a cookie without WordPress's shape is not exempt ($n/300)" || bad "fake cookie" "$n 429s"
+out=$("$T" rate cap typo.test 2>&1); rc=$?
+check "a name nginx does not serve is refused" "$rc" "1"
+echo "$out" | grep -q 'would limit nothing' && ok "explains why" || bad "explains why" "$out"
 "$T" rate status | grep -q 'site caps:.*a.test 20r/s burst 40' && ok "rate status shows the cap" || bad "rate status shows the cap" "$("$T" rate status)"
 grep -q '"event":"site_cap".*"host":"a.test"\|"host":"a.test".*"event":"site_cap"' "$D/events.log" && ok "site_cap logged" || bad "site_cap logged"
 r --quiet rate uncap a.test; sleep 1

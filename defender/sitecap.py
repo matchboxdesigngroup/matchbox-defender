@@ -37,7 +37,7 @@ import json
 import os
 import re
 
-from defender import apply, events, ratelimit
+from defender import apply, events, nginxconf, ratelimit
 from defender.common import (EXIT_NO_NGINX, EXIT_OK, EXIT_USAGE, EXIT_VALIDATION, Out,
                              ToolError, env_path, iso, utcnow)
 
@@ -47,6 +47,11 @@ ZONE_SIZE = "1m"              # keys are server names: a few dozen bytes each
 STATE_FILE = "sitecap-state.json"
 HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_-]{1,63})*\.?$")
 EXT_RE = re.compile(r"^[a-z0-9]{1,16}$")
+# WordPress's auth cookie: wordpress_logged_in_<md5 of the site URL> with a
+# value of user|expiry|token|hmac. Matching the whole shape keeps a stray
+# "wordpress_logged_in_" in some other cookie from exempting a request. It
+# is not verified, so a client that forges one skips the cap (see README).
+LOGGED_IN_RE = r"~(^|;\s*)wordpress_logged_in_[0-9a-f]{32}=[^;|]+(\||%7C)[0-9]+(\||%7C)"
 CAP_ENTRY_RE = re.compile(r'^\s{4}"00:(\S+)"\s+\$server_name;\s*$', re.M)
 
 
@@ -112,7 +117,7 @@ def generate_config(caps, static_exts, generated_at=None):
               "",
               "map $http_cookie $mbd_cap_user {",
               "    default 0;",
-              '    "~wordpress_logged_in_" 1;',
+              '    "%s" 1;' % LOGGED_IN_RE,
               "}",
               ""]
     for t in TIERS:
@@ -138,6 +143,68 @@ def parse_config(text):
             for host in CAP_ENTRY_RE.findall(m.group(1)):
                 caps[host] = t
     return caps
+
+
+def nginx_sites(dump_text):
+    """What the running nginx serves, from `nginx -T`.
+
+    -> (primary, aliases, own_limit): the first server_name of each server
+    block (what $server_name holds, so what a cap keys on); other names ->
+    their block's first name; and first names whose server block or a
+    location in it has its own limit_req, where nginx does not inherit the
+    http-level cap. (None, {}, set()) when there is no dump to tell from.
+    """
+    if not dump_text:
+        return None, {}, set()
+    try:
+        tree = nginxconf.load_tree(dump_text)
+    except Exception:  # noqa: BLE001 - a dump we cannot parse is no dump
+        return None, {}, set()
+    primary, aliases, own_limit = set(), {}, set()
+
+    def has_limit(block):
+        for d in block or []:
+            if d.name == "limit_req" or has_limit(d.block):
+                return True
+        return False
+    servers = nginxconf.http_servers(tree)
+    if not servers:
+        return None, {}, set()
+    for _, server in servers:
+        names = [a.lower().rstrip(".") for d in nginxconf.find(server.block, "server_name")
+                 for a in d.args]
+        if not names or names[0] in ("", "_") or names[0].startswith("~"):
+            continue
+        primary.add(names[0])
+        for alias in names[1:]:
+            if not alias.startswith("~"):
+                aliases.setdefault(alias, names[0])
+        if has_limit(server.block):
+            own_limit.add(names[0])
+    return primary, aliases, own_limit
+
+
+def resolve_host(host, dump_text, force=False):
+    """-> (the name to cap, warnings). An alias becomes its block's first
+    server_name; a name nginx does not serve is refused unless --force,
+    because the cap would match nothing."""
+    primary, aliases, own_limit = nginx_sites(dump_text)
+    warnings = []
+    if primary is None:
+        return host, warnings
+    if host not in primary and host in aliases:
+        warnings.append("%s is an alias; capping its server block's first server_name, %s"
+                        % (host, aliases[host]))
+        host = aliases[host]
+    elif host not in primary and not force:
+        raise ToolError("%s is not the first server_name of any server block nginx is "
+                        "running, so a cap on it would limit nothing (nginx's $server_name "
+                        "is always the first name). Use --force to cap it anyway." % host,
+                        EXIT_USAGE)
+    if host in own_limit:
+        warnings.append("%s has its own limit_req in its server block or a location, and "
+                        "nginx does not apply the http-level cap where one is set" % host)
+    return host, warnings
 
 
 # ---------------------------------------------------------------- state
@@ -222,6 +289,9 @@ def change(host, rate, source="manual", reason="", cfg=None, out=None, dry_run=F
 
 
 def _change(cfg, out, host, rate, action, source, reason, dry_run, observe, force, now):
+    warnings = []
+    if rate is not None:
+        host, warnings = resolve_host(host, apply.soft_dump(), force)
     state = load_state()
     previous = state["caps"].get(host)
     caps = dict(state["caps"])
@@ -238,7 +308,7 @@ def _change(cfg, out, host, rate, action, source, reason, dry_run, observe, forc
     result = {"action": action, "host": host, "rate": rate, "previous": previous,
               "burst": burst_for(rate) if rate else None, "caps": caps, "changed": False,
               "reloaded": False, "dry_run": dry_run, "observe": observe, "diff": diff,
-              "source": source}
+              "source": source, "warnings": warnings}
     moves = previous != rate
 
     def log(observed=False):
@@ -272,8 +342,10 @@ def _change(cfg, out, host, rate, action, source, reason, dry_run, observe, forc
     rate_path = ratelimit.conf_path()
     if apply.read_text(rate_path) is None:
         # limit_req_status 429 lives there; without it a cap would answer 503.
+        # Always level off: turning on per-client limiting is `rate set`'s
+        # job, with its own event and history.
         rs = ratelimit.load_state()
-        files[rate_path] = ratelimit.generate_config(ratelimit.LEVEL_BY_NAME[rs["level"]],
+        files[rate_path] = ratelimit.generate_config(ratelimit.LEVEL_BY_NAME["off"],
                                                      rs["whitelist"], now)
 
     if dry_run:
@@ -316,6 +388,8 @@ def status():
 
 def _say(out, result):
     out.emit(result)
+    for warning in result.get("warnings") or []:
+        out.warn(warning)
     if result.get("observe"):
         out.say("observe mode: would %s %s; nothing was written"
                 % (result["action"], result["host"]))
