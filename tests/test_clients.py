@@ -282,6 +282,7 @@ class TestWatchIntegration(unittest.TestCase):
         w = self._watcher(mode="off")
         w.det = SimpleNamespace(feed=lambda r: [])
         w.sdet = SimpleNamespace(feed=lambda r: [])
+        w.sigdet = SimpleNamespace(feed=lambda r: [])
         w.cdet = mock.Mock()
         w.lctl = mock.Mock()
         w.feed(rec(0))

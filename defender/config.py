@@ -70,6 +70,13 @@ DEFAULTS = {
         "calm": "15m",
         "max_auto_level": "strict",
     },
+    "signatures": {
+        # Block clients on WordPress probe signatures. NAME = THRESHOLD/WINDOW
+        # or off; custom ones add NAME.pattern (and NAME.methods).
+        "mode": "observe",
+        "duration": "1h",
+        "site_factor": "5",       # site_pressure at threshold x this, from any clients
+    },
     "escalation": {
         # An automatic block re-triggered within repeat_window of the last one
         # ending lasts repeat_factor times longer, up to max_duration.
@@ -146,6 +153,10 @@ class Config:
     load_sustain: int = 60
     load_calm: int = 900
     load_max_auto_level: str = "strict"
+    signatures_mode: str = "observe"
+    signatures_duration: int = 3600
+    signatures_site_factor: int = 5
+    signatures: tuple = ()
     escalation_repeat_window: int = 604800
     escalation_repeat_factor: int = 4
     escalation_max_duration: int = 604800
@@ -169,6 +180,28 @@ class Config:
         """Error log files on disk matching the configured globs, sorted."""
         return sorted({p for g in self.error for p in glob.glob(g)
                        if not p.endswith((".1", ".gz")) and os.path.isfile(p)})
+
+    def _signatures_ini(self, d):
+        from defender.signatures import BUILTIN
+        out = {"mode": self.signatures_mode, "duration": d(self.signatures_duration),
+               "site_factor": self.signatures_site_factor}
+        on = {s.name: s for s in self.signatures}
+        for name in sorted(set(BUILTIN) | set(on)):
+            s = on.get(name)
+            if s is None:
+                out[name] = "off"
+                continue
+            out[name] = "%d/%s" % (s.threshold, d(s.window))
+            builtin = BUILTIN.get(name)
+            if builtin is None or builtin[0] != s.pattern:
+                out[name + ".pattern"] = s.pattern
+            if builtin is None or frozenset(builtin[1].split()) != s.methods:
+                out[name + ".methods"] = " ".join(sorted(s.methods))
+            if (builtin[3] if builtin else "") != s.exclude:
+                out[name + ".exclude"] = s.exclude
+            if (builtin[4] if builtin else False) != s.errors:
+                out[name + ".errors"] = "yes" if s.errors else "no"
+        return out
 
     def as_ini_dict(self):
         """Effective config in file vocabulary, for `config show`."""
@@ -211,6 +244,7 @@ class Config:
                 "sustain": d(self.load_sustain), "calm": d(self.load_calm),
                 "max_auto_level": self.load_max_auto_level,
             },
+            "signatures": self._signatures_ini(d),
             "escalation": {
                 "repeat_window": d(self.escalation_repeat_window),
                 "repeat_factor": self.escalation_repeat_factor,
@@ -297,7 +331,9 @@ def parse_config(text, source="<config>"):
             errors.append("unknown section [%s]" % section)
             continue
         for key, value in parser.items(section):
-            if key not in DEFAULTS[section]:
+            if section == "signatures":
+                raw[section][key] = value.strip()   # names are checked by signatures.parse_section
+            elif key not in DEFAULTS[section]:
                 errors.append("unknown key %s.%s" % (section, key))
             else:
                 raw[section][key] = value.strip()
@@ -330,6 +366,13 @@ def parse_config(text, source="<config>"):
                       % ("/".join(COUNT_499_MODES), det["count_499"]))
 
     clients = raw["clients"]
+    from defender import signatures as sigmod
+    sigs_raw = raw["signatures"]
+    signatures_mode = sigs_raw["mode"].lower()
+    if signatures_mode not in CLIENT_MODES:
+        errors.append("signatures.mode: must be one of %s, got %r"
+                      % ("/".join(CLIENT_MODES), sigs_raw["mode"]))
+    signatures = sigmod.parse_section(errors, sigs_raw, parse_duration)
     load = raw["load"]
     load_mode = load["mode"].lower()
     if load_mode not in CLIENT_MODES:
@@ -403,6 +446,10 @@ def parse_config(text, source="<config>"):
         load_sustain=_duration(errors, "load.sustain", load["sustain"]),
         load_calm=_duration(errors, "load.calm", load["calm"]),
         load_max_auto_level=load_max_auto_level,
+        signatures_mode=signatures_mode,
+        signatures_duration=_duration(errors, "signatures.duration", sigs_raw["duration"]),
+        signatures_site_factor=_int(errors, "signatures.site_factor", sigs_raw["site_factor"], 0),
+        signatures=signatures,
         clients_static=clients_static,
         escalation_repeat_window=_duration(errors, "escalation.repeat_window",
                                            raw["escalation"]["repeat_window"]),

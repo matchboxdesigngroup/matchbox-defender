@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Probe signatures** (`[signatures]`): block clients on WordPress probes
+  the counters miss: `login` (POST wp-login.php/xmlrpc.php, 10 in 30s),
+  `fingerprint` (plugin readme.txt, 3 in 120s), `user_enum` (10 in 30s,
+  never `users/me`), `foreign_stack` (.aspx, /administrator/ ..., 6 in
+  120s) and `admin_ajax` (30 failing calls in 60s). Each is `THRESHOLD/WINDOW` or `off`;
+  custom ones take `NAME.pattern` and `NAME.methods`. Blocks use source
+  `signature:<name>` for `signatures.duration` (1h) through the usual
+  guards and breaker; sweeps over many clients raise `site_pressure`.
+  Starts in `mode = observe`; `analyze` reports them.
+
 - **Load controller** (`[load]` mode, trigger, sustain, calm,
   max_auto_level): `watch` counts 499s, 5xx, upstream timeouts from the
   error log and `site_pressure` signals per site. A site at or over

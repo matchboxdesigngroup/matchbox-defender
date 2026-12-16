@@ -17,6 +17,7 @@ from defender.common import EXIT_OK, EXIT_USAGE, ToolError, iso, utcnow
 from defender.config import DEFAULTS, build_site_map, config_path, parse_config
 from defender.clients import ClientBlock, ClientDetector
 from defender.pressure import SiteDetector, SitePressure
+from defender.signatures import SignatureDetector
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
 from defender.errorlog import ErrorLogParser, entries
 from defender.sites import from_filenames
@@ -132,6 +133,7 @@ def replay(cfg, files, site_of, since=None, until=None, host_filter=None):
     exempt = ClientDetector(cfg)
     cdet = exempt if cfg.clients_mode != "off" else None
     sdet = SiteDetector(cfg, is_exempt=exempt.is_exempt)
+    sigdet = SignatureDetector(cfg, is_exempt=exempt.is_exempt)
     events, top = [], collections.Counter()
     first_tz = None
     for ts, _pid, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):
@@ -146,6 +148,7 @@ def replay(cfg, files, site_of, since=None, until=None, host_filter=None):
         if cdet is not None:
             events.extend(cdet.feed(rec))
         events.extend(sdet.feed(rec))
+        events.extend(sigdet.feed(rec))
     stats = {"records": det.records, "skipped": sum(p.skipped for p in parsers),
              "unattributed_files": unattributed, "evictions": det.evictions,
              "top_4xx": top, "tz": first_tz}
@@ -241,16 +244,17 @@ def cmd_analyze(args, out):
             out.say("  %s  %s%s  hits=%d clients=%d  ua=%s" % (
                 when(d.triggered_at), d.host, d.path, d.hits, d.clients,
                 " | ".join(d.sample_user_agents) or "-"))
-        if cfg.clients_mode != "off":
-            out.say("\nWould block %d client%s (clients.mode=%s, guards not checked):" % (
-                len(client_blocks), "" if len(client_blocks) == 1 else "s", cfg.clients_mode))
+        if cfg.clients_mode != "off" or cfg.signatures_mode != "off":
+            out.say("\nWould block %d client%s (clients.mode=%s, signatures.mode=%s, guards "
+                    "not checked):" % (len(client_blocks), "" if len(client_blocks) == 1 else "s",
+                                       cfg.clients_mode, cfg.signatures_mode))
             for c in client_blocks:
                 out.say("  %s  %s  %s  %s  hosts=%s  e.g. %s  ua=%s" % (
                     when(c.triggered_at), c.client, c.rule, c.reason(),
                     ",".join(c.hosts) or "-", " ".join(c.sample_paths) or "-",
                     " | ".join(c.sample_user_agents) or "-"))
         if pressure:
-            out.say("\nSite pressure (many distinct 404 paths on one site):")
+            out.say("\nSite pressure (many distinct 404 paths or probes on one site):")
             for e in pressure:
                 out.say("  %s  %s  %s: %d in %ds" % (when(e.at), e.host, e.reason, e.count,
                                                      e.window))

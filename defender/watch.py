@@ -23,6 +23,7 @@ from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
 from defender.errorlog import HEAD_RE, ErrorLogParser
 from defender.loadctl import LoadController
 from defender.pressure import SiteDetector, SitePressure
+from defender.signatures import SignatureDetector
 from defender.manual import heartbeat_path
 
 POLL_INTERVAL = 0.2
@@ -168,6 +169,7 @@ class Watcher:
         self.det = Detector(self.cfg)
         self.cdet = ClientDetector(self.cfg)
         self.sdet = SiteDetector(self.cfg, is_exempt=self.cdet.is_exempt)
+        self.sigdet = SignatureDetector(self.cfg, is_exempt=self.cdet.is_exempt)
         self.lctl = LoadController(self.cfg)
         self.eparser = ErrorLogParser()
         self.err_files = {}
@@ -214,7 +216,7 @@ class Watcher:
             self.det.sync_from_state(apply.load_state())
         except ToolError as exc:
             log("error", "cannot read state", reason=exc.message)
-        if self.cfg.clients_mode != "off":
+        if self.cfg.clients_mode != "off" or self.cfg.signatures_mode != "off":
             self.sync_client_state()
 
     def sync_client_state(self):
@@ -238,6 +240,7 @@ class Watcher:
         if self.cfg.clients_mode != "off":
             self.handle(self.cdet.feed(rec))
         self.handle(self.sdet.feed(rec))
+        self.handle(self.sigdet.feed(rec))
         if self.cfg.load_mode != "off":
             self.lctl.feed(rec)
 
@@ -261,6 +264,7 @@ class Watcher:
         self.det.decide_after = now - self.cfg.window
         self.cdet.decide_after = now - self.cfg.clients_window
         self.sdet.decide_after = now - self.cfg.load_window
+        self.sigdet.decide_after = now
         n = 0
         for _ts, _id, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):
             self.feed(rec)
@@ -268,6 +272,7 @@ class Watcher:
         self.det.decide_after = None
         self.cdet.decide_after = None
         self.sdet.decide_after = None
+        self.sigdet.decide_after = None
         return n
 
     def follow_error_logs(self):
@@ -439,7 +444,10 @@ class Watcher:
                 log("warn", "site under pressure", host=e.host, reason=e.reason, count=e.count)
                 events.emit("site_pressure", host=e.host, hits=e.count, window=e.window,
                             reason=e.reason, observe=self.observe)
-                if self.cfg.load_mode != "off":
+                # Probe sweeps feed the load controller only once signatures
+                # are enforced: observing them must not cap a site.
+                if self.cfg.load_mode != "off" and not (
+                        e.reason.startswith("signature:") and self.cfg.signatures_mode != "enforce"):
                     self.lctl.feed_pressure(e)
                 continue
             if isinstance(e, BlockDecision):
@@ -474,8 +482,8 @@ class Watcher:
         writes the ip_block events."""
         if not self.client_pending:
             return
-        observe = self.observe or self.cfg.clients_mode == "observe"
-        if not observe and now - self.last_client_apply < self.cfg.reload_interval:
+        if not self.observe and now - self.last_client_apply < self.cfg.reload_interval \
+                and any((d.mode or self.cfg.clients_mode) == "enforce" for d in self.client_pending):
             return
         from defender import ipblock
         batch, self.client_pending = self.client_pending, []
@@ -483,14 +491,19 @@ class Watcher:
         dump = ipblock._dump_for_guards()
         staged = False
         for d in batch:
-            reason = "clients %s: %s on %s" % (d.rule, d.reason(), ",".join(d.hosts) or "?")
-            result = ipblock.block(d.client, ttl=self.cfg.clients_duration, reason=reason,
-                                   source="auto", cfg=self.cfg, out=Out(quiet=True),
-                                   observe=observe, defer=not observe, dump=dump)
+            observe = self.observe or (d.mode or self.cfg.clients_mode) == "observe"
+            signature = d.rule.startswith("signature:")
+            reason = "%s %s: %s on %s" % ("signature" if signature else "clients", d.rule,
+                                          d.reason(), ",".join(d.hosts) or "?")
+            result = ipblock.block(d.client, ttl=d.duration or self.cfg.clients_duration,
+                                   reason=reason, source=d.source, cfg=self.cfg,
+                                   out=Out(quiet=True), observe=observe, defer=not observe,
+                                   dump=dump)
             status = result.get("status")
             if status in ("failed", "circuit_breaker"):
                 # Look at the client again after a window, not the whole duration.
-                self.cdet.mark_blocked(d.client, d.triggered_at + self.cfg.clients_window)
+                (self.sigdet if signature else self.cdet).mark_blocked(
+                    d.client, d.triggered_at + d.window)
             staged = staged or status == "blocked"
             log("info" if status in ("blocked", "observe", "covered") else "warn",
                 "would block client" if observe else "client %s" % status,
@@ -631,6 +644,7 @@ class Watcher:
         self.det.statuses = frozenset(cfg.statuses)
         self.cdet.reconfigure(cfg)
         self.sdet.reconfigure(cfg)
+        self.sigdet.reconfigure(cfg)
         self.lctl.reconfigure(cfg)
         if cfg.load_mode != old_mode:
             if cfg.load_mode == "off":

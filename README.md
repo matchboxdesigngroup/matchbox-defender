@@ -98,6 +98,14 @@ sustain = 60s             ; ...for this long: cap the site, then raise the level
 calm = 15m                ; under half the trigger this long: step back down
 max_auto_level = strict   ; lockdown stays manual
 
+[signatures]
+mode = observe            ; off | observe | enforce
+duration = 1h             ; how long a signature block lasts
+site_factor = 5           ; site_pressure at threshold x this from any clients
+; login = 10/30s          ; each signature: THRESHOLD/WINDOW, or off
+; envfile = 2/5m          ; custom ones need a pattern (regex on path and query)
+; envfile.pattern = /\.env(?:$|[?#])
+
 [escalation]
 repeat_window = 7d        ; a repeat block within this of the last one ending...
 repeat_factor = 4         ; ...lasts this many times longer...
@@ -209,6 +217,37 @@ reload `rate` also looks for an `[emerg]` in nginx's main error log. If it
 finds one, or the reload exits non-zero, it restores the previous file and
 fails, rather than leaving a file on disk that nginx is not running. `off` keeps the zone declared, so clients' state
 survives a trip through `off`.
+
+### Probe signatures
+
+Some WordPress probes are slow and get 200 or 301, so the request and error
+counters miss them. `[signatures]` blocks a client that matches one of these
+`threshold` times within `window`, with source `signature:<name>`, for
+`signatures.duration` (1h):
+
+| Name | Matches | Default |
+|------|---------|---------|
+| `login` | POST to `wp-login.php` or `xmlrpc.php` | 10 in 30s |
+| `fingerprint` | plugin/theme `readme.txt` / `changelog.txt`, `/readme.html` | 3 in 120s |
+| `user_enum` | `wp-json/wp/v2/users`, `rest_route=/wp/v2/users`, `?author=N` (never `users/me`, nor the block editor's `who=authors` / `context=edit`) | 10 in 30s |
+| `foreign_stack` | `.asp(x)`, `.jsp`, `.cfm`, `.cgi`, `/_vti_bin/`, `/cgi-bin/`, `/administrator/`, `/typo3/`, `/bitrix/`, `/phpmyadmin` ... | 6 in 120s |
+| `admin_ajax` | `admin-ajax.php` answered 4xx/5xx (heartbeat and plugins make many that succeed) | 30 in 60s |
+
+Set `NAME = off` to turn one off, `NAME = 5/1m` to change it, or add your
+own with `NAME = THRESHOLD/WINDOW` and `NAME.pattern = REGEX` (case
+insensitive, on the path and query; `NAME.methods = POST`,
+`NAME.exclude = REGEX` and `NAME.errors = yes` narrow it). Targets are
+matched after decoding percent-escapes, collapsing `//` and dropping an
+absolute-form `http://host`, so `/%77p-login.php` is `/wp-login.php`.
+Blocks go through the same guards and circuit breaker as `ip add`, and
+`ip.never_block` and the rate whitelist are never blocked. A sweep spread
+over many clients raises one `site_pressure` event (reason
+`signature:<name>`) when a site sees `threshold x site_factor` matches in the
+window; the load controller acts on it only once `signatures.mode` is
+`enforce`. Starts in `mode = observe`. The `wordpress_logged_in_` cookie is not
+in nginx's access log formats, so logged-in users are not told apart here;
+whitelist an office or editor address with `rate allow` if needed.
+`analyze` lists would-be signature blocks.
 
 ### Load controller
 
