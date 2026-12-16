@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Repeat-block escalation** (`[escalation]`): an automatic path or IP block
+  that re-triggers within `repeat_window` (7d) of the previous one ending
+  lasts `repeat_factor` (4) times longer, capped at `max_duration` (7d). A
+  path goes 6h, 24h, 4d, 7d; a client 1h, 4h, 16h, 64h, 7d. History lives in
+  `history.json` in the state directory, pruned after `history_days` (30).
+  Manual `unblock` and `ip remove` clear it; manual, dashboard and fleet
+  blocks never escalate. `list`, `ip list` and `status` show the repeat
+  count, and `block` / `ip_block` events carry a `repeat` field.
+
 - **Client detector** (`[clients]`): counts requests per client (IPv6 as
   its /64) across every site and blocks the client with 444 for `duration`
   (1h) when it sends `dynamic_threshold` (120) requests for anything but

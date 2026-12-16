@@ -40,6 +40,15 @@ error_threshold = 30      ; 4xx and 5xx responses
 duration = 1h
 ; static = css js png ... ; extensions that never count as dynamic
 
+[escalation]
+; an automatic block that re-triggers within repeat_window of the last one
+; ending lasts repeat_factor times longer, up to max_duration: a path goes 6h,
+; 24h, 4d, 7d; a client 1h, 4h, 16h, 64h, 7d. A manual unblock resets it.
+repeat_window = 7d
+repeat_factor = 4         ; 1 turns escalation off
+max_duration = 7d
+history_days = 30
+
 [rate]
 ; circuit breaker for automatic level changes (manual ones never count)
 max_auto_changes_per_hour = 6

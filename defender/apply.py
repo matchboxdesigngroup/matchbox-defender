@@ -294,15 +294,19 @@ def validate_standalone(wrapper_text, entries_text, snippet_text):
 
 # ---------------------------------------------------------------- the apply path
 
-def make_block(host, path, duration, now, hits=None, clients=None, source="", reason=""):
+def make_block(host, path, duration, now, hits=None, clients=None, source="", reason="",
+               repeat=None):
     """A block record; raises ToolError if the key cannot be written safely."""
     try:
         nginxgen.check_key(host, path)
     except nginxgen.KeyError_ as exc:
         raise ToolError("cannot block %s%s: %s" % (host, path, exc), EXIT_USAGE)
-    return {"host": host, "path": path, "added": iso(now), "duration": duration,
-            "expires": iso(now + datetime.timedelta(seconds=duration)) if duration else None,
-            "hits": hits, "clients": clients, "source": source, "reason": reason}
+    rec = {"host": host, "path": path, "added": iso(now), "duration": duration,
+           "expires": iso(now + datetime.timedelta(seconds=duration)) if duration else None,
+           "hits": hits, "clients": clients, "source": source, "reason": reason}
+    if repeat:
+        rec["repeat"] = repeat
+    return rec
 
 
 def expired_keys(blocks, now):

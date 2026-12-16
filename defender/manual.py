@@ -109,6 +109,9 @@ def cmd_unblock(args, out):
     result = apply.apply_blocks(cfg, out, remove=keys, dry_run=args.dry_run, force=args.force,
                                 action="unblock", now=now, source=_source(args),
                                 reason=getattr(args, "reason", "") or "")
+    if not args.dry_run:
+        from defender import escalation
+        escalation.clear("paths", keys)  # a false positive is not punished twice
     if args.pin and not args.dry_run:
         state = apply.load_state()
         until = iso(now + datetime.timedelta(seconds=cfg.duration))
@@ -130,19 +133,20 @@ def cmd_list(args, out):
             continue
         exp = parse_iso(meta.get("expires"))
         rows.append(dict(meta, key=key, expired=exp is not None and exp <= now,
-                         source=meta.get("source") or "auto"))
+                         source=meta.get("source") or "auto", repeat=int(meta.get("repeat") or 0)))
     out.emit({"blocks": rows, "count": len(rows)})
     if not rows:
         out.say("No paths blocked.")
         return EXIT_OK
-    fmt = "%-28s %-36s %-20s %-20s %5s %7s %-7s %s"
-    out.say(fmt % ("HOST", "PATH", "ADDED", "EXPIRES", "HITS", "CLIENTS", "SOURCE", "REASON"))
+    fmt = "%-28s %-36s %-20s %-20s %5s %7s %6s %-7s %s"
+    out.say(fmt % ("HOST", "PATH", "ADDED", "EXPIRES", "HITS", "CLIENTS", "REPEAT", "SOURCE",
+                   "REASON"))
     for r in rows:
         out.say(fmt % (r["host"], r["path"], r.get("added") or "-",
                        (r.get("expires") or "never") + (" (expired)" if r["expired"] else ""),
                        r.get("hits") if r.get("hits") is not None else "-",
                        r.get("clients") if r.get("clients") is not None else "-",
-                       r["source"], r.get("reason") or ""))
+                       r["repeat"] or "-", r["source"], r.get("reason") or ""))
     return EXIT_OK
 
 
@@ -214,8 +218,9 @@ def heartbeat_path():
 
 def cmd_status(args, out):
     state, now = apply.load_state(), utcnow()
-    per_host, next_exp = {}, None
+    per_host, next_exp, repeats = {}, None, 0
     for meta in state["blocks"].values():
+        repeats += 1 if meta.get("repeat") else 0
         per_host[meta["host"]] = per_host.get(meta["host"], 0) + 1
         exp = parse_iso(meta.get("expires"))
         if exp is not None and exp > now and (next_exp is None or exp < next_exp):
@@ -231,7 +236,7 @@ def cmd_status(args, out):
         heartbeat = None
     last = state.get("last_reload_epoch")
     result = {
-        "count": len(in_state), "per_host": per_host,
+        "count": len(in_state), "per_host": per_host, "repeats": repeats,
         "next_expiry": iso(next_exp) if next_exp else None,
         "last_reload": iso(datetime.datetime.fromtimestamp(last, datetime.timezone.utc)) if last else None,
         "reload_count": state.get("reload_count", 0),
@@ -247,7 +252,9 @@ def cmd_status(args, out):
         "rate": ratelimit.status(now),
     }
     out.emit(result)
-    out.say("%s blocked across %s." % (_plural(len(in_state), "path"), _plural(len(per_host), "site")))
+    out.say("%s blocked across %s%s." % (
+        _plural(len(in_state), "path"), _plural(len(per_host), "site"),
+        " (%d repeat offender%s)" % (repeats, "" if repeats == 1 else "s") if repeats else ""))
     for host, n in sorted(per_host.items()):
         out.say("  %-40s %d" % (host, n))
     out.say("next expiry:   %s" % (result["next_expiry"] or "-"))

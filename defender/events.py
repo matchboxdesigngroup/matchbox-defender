@@ -78,7 +78,7 @@ def log_apply_result(result, cfg, source, reason="", observe=False, blocks=None)
         emit("block", host=meta.get("host"), path=meta.get("path"), hits=meta.get("hits"),
              clients=meta.get("clients"), window=cfg.window, duration=meta.get("duration"),
              source=meta.get("source") or source, reason=meta.get("reason") or reason,
-             observe=observe)
+             observe=observe, repeat=meta.get("repeat") or 0)
     for key in result.get("removed", []):
         host, _, path = key.partition("/")
         emit("unblock", host=host, path="/" + path, source=source, reason=reason, observe=observe)

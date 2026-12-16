@@ -88,6 +88,12 @@ dynamic_threshold = 120   ; page requests (not static files) from one client...
 error_threshold = 30      ; ...or 4xx/5xx responses to it, across all sites
 duration = 1h
 
+[escalation]
+repeat_window = 7d        ; a repeat block within this of the last one ending...
+repeat_factor = 4         ; ...lasts this many times longer...
+max_duration = 7d         ; ...up to this
+history_days = 30
+
 [rate]
 max_auto_changes_per_hour = 6   ; circuit breaker for automatic level changes
 
@@ -121,6 +127,12 @@ With `host_from = nginx`, each log is mapped to its site's first
 - A manual `rate set` (or `up`, `down`, `off`) pins the level: automatic
   changes leave it alone until `rate auto`. Automatic level changes stop
   after `rate.max_auto_changes_per_hour` in an hour.
+- Repeat offenders escalate: an automatic block that re-triggers within
+  `escalation.repeat_window` of the last one ending lasts `repeat_factor`
+  times longer, capped at `max_duration` (a path: 6h, 24h, 4d, 7d). Manual,
+  dashboard and fleet blocks never escalate, and a manual `unblock` or
+  `ip remove` clears the history, so a false positive is not punished twice.
+  `list`, `ip list` and `status` show the repeat count.
 - The client detector (`[clients]`) starts in `observe`: it logs
   "would block" `ip_block` events until `mode = enforce`. Its blocks go
   through the same guards and circuit breaker as `ip add`, never count
