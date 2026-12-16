@@ -13,6 +13,9 @@ V1 watches nginx access logs. When one path on a site collects a burst of
 path itself for a set time, so PHP is never touched. Python 3.10+, standard
 library only.
 
+V2 has started: nginx-blocklist is now built in as `matchbox-defender ip`,
+which blocks client addresses with `444` on every site of the server.
+
 ## Install
 
 ```sh
@@ -72,6 +75,11 @@ recent_success_window = 1h
 state_change_after = 5
 never_block = / /wp-admin/* /wp-login.php /wp-json/* /xmlrpc.php /robots.txt /favicon.ico /.well-known/*
 
+[ip]
+never_block = 127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7
+v6_prefix = 64            ; automatic IPv6 blocks cover the client's whole /64
+max_new_per_minute = 30   ; circuit breaker for automatic IP blocks
+
 [logs]
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log
@@ -94,8 +102,13 @@ With `host_from = nginx`, each log is mapped to its site's first
   their own.
 - Every nginx change is backed up, checked with `nginx -t`, rolled back on
   failure and confirmed with `nginx -T` before a reload.
-- Where a server block includes nginx-blocklist's snippet, defender's
-  include goes after it, so blocked clients still get 444 first.
+- `ip add` refuses, without `--force`, any network that overlaps
+  `ip.never_block`, an address of this server, the peer of your SSH session
+  or a `set_real_ip_from` proxy (blocking a proxy blocks everyone behind it),
+  and anything looser than /24 (IPv4) or /48 (IPv6). `check` re-runs these
+  guards on the current list.
+- In each server block the IP blocklist's include comes first and defender's
+  path include after it, so blocked clients get 444 before anything else.
 
 ## How blocks reach nginx
 
@@ -105,6 +118,15 @@ With `host_from = nginx`, each log is mapped to its site's first
 | `/etc/nginx/conf.d/matchbox-defender.conf` | http | `map "$server_name$uri" $defender_block {...}` |
 | `/etc/nginx/matchbox-defender-paths.conf` | inside the map | one `"host/path" 1;` line per block |
 | `/etc/nginx/snippets/matchbox-defender.conf` | server | `if ($defender_block) { return 404; }` |
+| `/etc/nginx/conf.d/blocklist.conf` | http | `geo $bad_client { default 0; include ...; }` |
+| `/etc/nginx/blocked_ips.conf` | inside the geo | one `1.2.3.4/32 1;` line per blocked network |
+| `/etc/nginx/snippets/blocklist.conf` | server | `if ($bad_client) { return 444; }` |
+
+The IP files keep nginx-blocklist's paths, variable and format, so a server
+it already wired keeps blocking unchanged. When defender has no IP state of
+its own yet, it reads the existing list, including each entry's expiry,
+source and reason, from `/etc/nginx/blocked_ips.conf`. If `$bad_client` is
+declared somewhere else, `setup` leaves IP blocking alone and says so.
 
 ## Commands
 
@@ -119,6 +141,9 @@ With `host_from = nginx`, each log is mapped to its site's first
 | `prune`, `flush --yes`, `apply` | maintenance |
 | `check` | health report (OK / WARN / FAIL) |
 | `config show`, `config check` | configuration |
+| `ip add IP\|CIDR... [--ttl] [--reason] [--defer]` | block client addresses with 444 on every site |
+| `ip remove IP\|CIDR...`, `ip list [--expired]`, `ip test IP` | unblock and inspect |
+| `ip status`, `ip prune`, `ip flush --yes` | IP list maintenance (`apply` makes `--defer` changes live) |
 | `agent enroll URL TOKEN`, `agent run`, `agent status` | report to the fleet dashboard |
 
 Global flags: `--dry-run --quiet --json --force --config PATH`.

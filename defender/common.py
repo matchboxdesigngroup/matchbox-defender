@@ -34,6 +34,12 @@ PATH_DEFAULTS = {
     "ENTRIES": "/etc/nginx/matchbox-defender-paths.conf",
     # server-context enforcement snippet.
     "SNIPPET": "/etc/nginx/snippets/matchbox-defender.conf",
+    # Per-client IP blocks. Same paths as the standalone nginx-blocklist, so a
+    # server it wired keeps working: geo wrapper (conf.d), its entries (inside
+    # the geo only, so not in conf.d) and the server-context snippet.
+    "IP_CONF": "/etc/nginx/conf.d/blocklist.conf",
+    "IP_ENTRIES": "/etc/nginx/blocked_ips.conf",
+    "IP_SNIPPET": "/etc/nginx/snippets/blocklist.conf",
     "STATE_DIR": "/var/lib/matchbox-defender",
     "LOG_DIR": "/var/log/nginx",
     "EVENT_LOG": "/var/log/matchbox-defender/events.log",

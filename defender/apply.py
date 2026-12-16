@@ -467,9 +467,18 @@ def _apply_blocks(cfg, out, add=(), remove=(), flush=False, dry_run=False, force
 
 
 def cmd_apply(args, out):
+    """Make everything on disk live: path blocks, and IP blocks once setup
+    has created their files (a drifted IP list is rewritten first, staged,
+    so the one reload below covers both)."""
+    from defender import ipblock
     from defender.config import load_config
     cfg = load_config(args)
+    ip_result = ipblock.sync_files(cfg, out, dry_run=args.dry_run, force=args.force)
     result = apply_blocks(cfg, out, dry_run=args.dry_run, force=args.force)
+    if ip_result is not None:
+        result["ip"] = ip_result
+        if args.dry_run:
+            out.say(ip_result["diff"])
     if args.dry_run:
         out.say(result["diff"] or "(no change)")
         out.say("nginx -t (candidate, standalone): ok. Dry run: nothing written.")

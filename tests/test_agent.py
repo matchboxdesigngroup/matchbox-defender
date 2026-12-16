@@ -28,6 +28,9 @@ class TempEnv(unittest.TestCase):
                "MATCHBOX_DEFENDER_STATE_DIR": os.path.join(self.tmp, "state"),
                "MATCHBOX_DEFENDER_AGENT_CONF": os.path.join(self.tmp, "agent.json"),
                "MATCHBOX_DEFENDER_CONFIG": os.path.join(self.tmp, "defender.conf"),
+               "MATCHBOX_DEFENDER_IP_CONF": os.path.join(self.tmp, "blocklist.conf"),
+               "MATCHBOX_DEFENDER_IP_ENTRIES": os.path.join(self.tmp, "blocked_ips.conf"),
+               "MATCHBOX_DEFENDER_IP_SNIPPET": os.path.join(self.tmp, "blocklist-snippet.conf"),
                "MATCHBOX_DEFENDER_SKIP_ROOT_CHECK": "1"}
         self.env = mock.patch.dict(os.environ, env)
         self.env.start()

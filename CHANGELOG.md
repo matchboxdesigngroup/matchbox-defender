@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **`matchbox-defender ip`** (`add`, `remove`, `list`, `test`, `status`,
+  `prune`, `flush`): nginx-blocklist's per-client blocks, built in. Blocked
+  addresses get 444 on every site. Same nginx files and `$bad_client`
+  variable as the standalone tool, so wired servers keep blocking; the
+  existing list and its metadata are read from `blocked_ips.conf`.
+  Changes share defender's validate, verify, reload and rollback path, lock
+  and reload throttle. `--defer` stages a change for the next `apply`.
+- `setup --enforce` wires both snippets into every server block, the IP
+  blocklist first. `check` reports IP coverage, sync, risky entries and a
+  missing `real_ip` behind a proxy. `status` and `apply` include IP blocks.
+- New `[ip]` config: `never_block` (default loopback and private ranges),
+  `v6_prefix` and `max_new_per_minute`.
+- Python API `ipblock.block(ip, ttl, reason, source)` for detectors: widens
+  IPv6 to its /64, skips addresses already covered, applies the guards and a
+  circuit breaker, and honours observe mode.
+- New events `ip_block`, `ip_unblock`, `ip_expire` (with an `ip` field) and
+  Wazuh rules 100706 and 100707.
+
 - **Fleet dashboard** (`matchbox-defender-server`): a web UI and API for every
   server's defender. Overview analytics, agents with health and current blocks,
   a filterable event log with export, fleet and per-server config management
