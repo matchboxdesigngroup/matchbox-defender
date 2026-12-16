@@ -61,9 +61,10 @@ DEFAULTS = {
         # Error responses that never count: [STATUS:]GLOB on the path (or the
         # raw request target). Editor REST calls, ACME/.well-known lookups and
         # known front-end bug URLs.
+        # srcset fragments arrive decoded: "/a-300x200.jpg 300w". [!!-~] is
+        # "not printable ASCII", the way to say a space in a space-separated list.
         "ignore": "401:/wp-json/* 404:/wp-json/wp/v2/* /.well-known/* */undefinedwc/store/* "
-                  "*.jpg?*[0-9]w* *.jpeg?*[0-9]w* *.png?*[0-9]w* *.webp?*[0-9]w* "
-                  "*.jpg%20* *.jpeg%20* *.png%20* *.webp%20*",
+                  "*.jpg[!!-~][0-9]*w* *.jpeg[!!-~][0-9]*w* *.png[!!-~][0-9]*w* *.webp[!!-~][0-9]*w*",
         # From the error log: requests refused by a `deny` rule, and requests
         # shed by limit_req (site cap zones excepted).
         "deny_threshold": "20",
@@ -320,13 +321,13 @@ def _int(errors, key, value, minimum):
     return n
 
 
-def _duration(errors, key, value):
+def _duration(errors, key, value, allow_zero=False):
     try:
         n = parse_duration(value)
     except ValueError as exc:
         errors.append("%s: %s" % (key, exc))
         return None
-    if n <= 0:
+    if n < 0 or (n == 0 and not allow_zero):
         errors.append("%s: must be greater than zero" % key)
     return n
 
@@ -495,7 +496,8 @@ def parse_config(text, source="<config>"):
         clients_error_threshold=_int(errors, "clients.error_threshold",
                                      clients["error_threshold"], 2),
         clients_unique_404=_int(errors, "clients.unique_404", clients["unique_404"], 2),
-        clients_burst_window=_duration(errors, "clients.burst_window", clients["burst_window"]),
+        clients_burst_window=_duration(errors, "clients.burst_window", clients["burst_window"],
+                                       allow_zero=True),
         clients_dynamic_burst=_int(errors, "clients.dynamic_burst", clients["dynamic_burst"], 2),
         clients_abandon_burst=_int(errors, "clients.abandon_burst", clients["abandon_burst"], 2),
         clients_ignore=_client_ignore(errors, clients["ignore"]),

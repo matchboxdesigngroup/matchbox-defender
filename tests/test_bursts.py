@@ -55,6 +55,19 @@ class TestExclusions(unittest.TestCase):
         recs = [rec(i * 1.0, bugs[i % len(bugs)], 404) for i in range(200)]   # a page load a second
         self.assertEqual(run(ClientDetector(cfg()), recs), [])
 
+    def test_a_probe_cannot_dress_up_as_a_bug_url(self):
+        targets = ["/.env?x.jpg%%20%d" % i for i in range(30)] + \
+                  ["/wp-config.php.bak?a.jpg 1w&%d" % i for i in range(30)] + \
+                  ["/.well-known/../xmlrpc%d.php" % i for i in range(30)]
+        recs = [rec(i * 1.0, t, 404) for i, t in enumerate(targets)]
+        rules = [b.rule for b in run(ClientDetector(cfg()), recs)]
+        self.assertTrue(rules and rules[0] in ("unique_404", "errors"), rules)
+
+    def test_ignored_499s_do_not_count_toward_bursts(self):
+        c = parse_config("[clients]\nignore = 499:/wp-admin/admin-ajax.php\n")
+        recs = [rec(i * 0.4, "/wp-admin/admin-ajax.php", 499) for i in range(25)]
+        self.assertEqual(run(ClientDetector(c), recs), [])
+
     def test_unignored_errors_still_block(self):
         recs = [rec(i, "/wp-json/wc/v3/orders", 403) for i in range(30)]
         self.assertEqual([b.rule for b in run(ClientDetector(cfg()), recs)], ["errors"])
@@ -100,7 +113,8 @@ class TestBursts(unittest.TestCase):
 
     def test_burst_off(self):
         recs = [rec(i * 0.1, "/?p=%d" % i) for i in range(70)]
-        self.assertEqual(run(ClientDetector(cfg(clients_burst_window=0)), recs), [])
+        self.assertEqual(run(ClientDetector(parse_config("[clients]\nburst_window = 0s\n")), recs),
+                         [])
 
 
 if __name__ == "__main__":

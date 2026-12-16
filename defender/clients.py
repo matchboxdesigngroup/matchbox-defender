@@ -174,12 +174,14 @@ class ClientDetector:
 
     def ignored(self, rec):
         """True for an error response `clients.ignore` exempts: editor REST
-        calls, .well-known lookups, known front-end bug URLs."""
+        calls, .well-known lookups, known front-end bug URLs. Globs match the
+        normalised path (what nginx has in $uri)."""
         for status, pattern in self.cfg.clients_ignore:
             if status is not None and status != rec.status:
                 continue
-            if fnmatch.fnmatchcase(rec.path or "", pattern) or \
-                    fnmatch.fnmatchcase(rec.raw_target or "", pattern):
+            # The normalised path only: decoded, dot segments resolved, no
+            # query string, so a client cannot dress a probe up as a bug URL.
+            if fnmatch.fnmatchcase(rec.path or "", pattern):
                 return True
         return False
 
@@ -252,7 +254,7 @@ class ClientDetector:
         if dynamic and burst:
             events += self._count(cidr, c, c.burst, ts, "dynamic_burst",
                                   self.cfg.clients_dynamic_burst, burst)
-        if rec.status == 499 and burst and not events:
+        if rec.status == 499 and error and burst and not events:
             events += self._count(cidr, c, c.abandoned, ts, "abandon_burst",
                                   self.cfg.clients_abandon_burst, burst)
         if dynamic and not events:

@@ -174,7 +174,9 @@ With `host_from = nginx`, each log is mapped to its site's first
   `/wp-json/*` and 404 on `/wp-json/wp/v2/*` (the block editor), anything
   under `/.well-known/`, and known front-end bug URLs (`undefinedwc/store/`,
   `srcset` fragments like `.jpg%20800w`). Entries are `[STATUS:]GLOB` on the
-  path or the raw request target.
+  normalised path (decoded, no query string, as nginx's `$uri`), so a probe
+  cannot borrow an exemption through its query. `burst_window = 0s` turns
+  the burst rules off.
 - `watch` also follows the error logs (`logs.error`) for two signals the
   access-log counters cannot see: requests refused by a `deny` rule
   ("access forbidden by rule", `clients.deny_threshold` 20 in 120s) and
