@@ -208,6 +208,9 @@ class TestAgents(UiApiBase):
         self.assertEqual(res.status, 400)
         self.assertIn("site must be", res.json()["error"])
         self.assertEqual(self.c.api("POST", "/agents/%d/commands/rm" % aid).status, 404)
+        res = self.c.api("POST", "/agents/%d/commands/block" % aid,
+                         {"host": "a.example", "path": "/x", "ttl": 3600})
+        self.assertEqual(res.status, 400)
         cmds = self.get("/agents/%d" % aid)["commands"]
         self.assertEqual([c["action"] for c in cmds], ["prune", "unblock", "block"])
         self.assertIn("--pin", cmds[1]["args"])
@@ -265,6 +268,15 @@ class TestEvents(UiApiBase):
         self.assertEqual(data["record"]["path"], "/wp-old.php")
         self.assertEqual(self.c.api("GET", "/events/99999").status, 404)
 
+    def test_non_finite_numbers_become_null(self):
+        agents.store_events(self.db, self.a1, [{"stream": "s", "seq": 9, "record": {
+            "event": "block", "duration": float("inf"), "hits": float("nan")}}])
+        rid = self.db.scalar("SELECT id FROM events WHERE seq = 9")
+        res = self.c.api("GET", "/events/%d" % rid)
+        self.assertEqual(res.status, 200)
+        self.assertNotIn("Infinity", res.text)
+        self.assertIsNone(res.json()["record"]["duration"])
+
 
 class TestConfig(UiApiBase):
     def test_fleet_save_history_diff_restore(self):
@@ -276,6 +288,8 @@ class TestConfig(UiApiBase):
         again = self.post("/config", {"text": text})
         self.assertEqual(again, {"version": v1, "changed": False})
         v2 = self.post("/config", {"text": text + "# two\n"}, status=201)["version"]
+        for missing in ({}, {"comment": "x"}, {"text": None}, {"text": 5}):
+            self.assertEqual(self.c.api("POST", "/config", missing).status, 400)
         bad = self.c.api("POST", "/config", {"text": "[nope]\nx = 1\n"})
         self.assertEqual(bad.status, 400)
         self.assertTrue(bad.json()["errors"])

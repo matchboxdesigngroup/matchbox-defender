@@ -14,6 +14,7 @@ renders them as text.
 
 import difflib
 import json
+import math
 
 from defender.common import display
 from defender.config import ConfigError
@@ -29,9 +30,15 @@ PREFIX = "/api/ui"
 
 
 def clean(value):
-    """Make every string in a JSON-bound value printable (see defender.common.display)."""
+    """Make a value safe for the browser's JSON.parse.
+
+    Every string becomes printable (see defender.common.display), and NaN or
+    Infinity (which Python's json accepts from agents) becomes null.
+    """
     if isinstance(value, str):
         return display(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, dict):
         return {k: clean(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -41,7 +48,7 @@ def clean(value):
 
 def ok(payload=None, status=200):
     return Response(json.dumps(clean(payload if payload is not None else {"ok": True}),
-                               sort_keys=True), status, "application/json")
+                               sort_keys=True, allow_nan=False), status, "application/json")
 
 
 def body(req):
@@ -288,8 +295,9 @@ def api_command(app, req):
     if agent["revoked"]:
         raise HTTPError(400, "this agent is revoked")
     data = body(req)
-    form = {k: data.get(k) if isinstance(data.get(k), str) else "" for k in
-            ("host", "path", "ttl", "reason")}
+    # A missing or null field is empty; any other non-text value is refused,
+    # so a numeric ttl cannot fall through to "" (no expiry).
+    form = {k: text_field(data, k) for k in ("host", "path", "ttl", "reason")}
     form["pin"] = data.get("pin") is True
     try:
         args = commands.build_args(action, form, req.session["username"])
@@ -382,7 +390,10 @@ def api_config(app, req):
 
 def _save(app, req, agent=None):
     data = body(req)
-    text = configs.normalise(text_field(data, "text"))
+    if not isinstance(data.get("text"), str):
+        # Never save an empty config because the field was left out.
+        raise HTTPError(400, "text must be the config as text")
+    text = configs.normalise(data["text"])
     comment = text_field(data, "comment").strip()
     agent_id = agent["id"] if agent else None
     current = configs.latest(app.db, agent_id)
