@@ -231,7 +231,12 @@ class Watcher:
                 exp = parse_iso((meta or {}).get("expires"))
                 blocked[cidr] = exp.timestamp() if exp else None
             self.cdet.set_blocked(blocked)
-            self.cdet.set_exempt(ratelimit.load_state().get("whitelist") or [])
+            rate = ratelimit.load_state()
+            self.cdet.set_exempt(rate.get("whitelist") or [])
+            # At strict and lockdown the per-client limit sheds ordinary
+            # visitors' excess too; only the gentler levels mark an abuser.
+            self.cdet.ignore_zones = frozenset(
+                [ratelimit.ZONE_NAME] if rate.get("level") in ("strict", "lockdown") else [])
         except (ToolError, OSError, ValueError) as exc:
             log("error", "cannot read IP or rate state", reason=getattr(exc, "message", exc))
 
@@ -416,6 +421,7 @@ class Watcher:
             res = ratelimit.apply_level(target, **kw)
             if res["status"] == "set":
                 self.load_base, self.load_level = base, target
+                self.sync_client_state()     # the zone the client rules ignore moved
             elif res["status"] not in ("observe", "unchanged"):   # pinned, or the breaker
                 self.lctl.set_stage(step.host, undo)
         elif step.action == "level_down":
@@ -430,6 +436,8 @@ class Watcher:
                 self.lctl.set_stage(step.host, undo)
                 return
             self.load_base = self.load_level = None   # done, or pinned: a person's level stands
+            if res["status"] == "set":
+                self.sync_client_state()
 
     def follow_new_files(self, startup=False):
         current = set(self.live_paths())

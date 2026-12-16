@@ -167,7 +167,9 @@ With `host_from = nginx`, each log is mapped to its site's first
   requests shed by `limit_req` ("limiting requests", `limit_req_threshold`
   30 in 60s). Over either, the client is blocked like any other client rule
   (rules `denied` and `limit_req`). Site cap zones (`sitecap*`) never count,
-  since a capped site sheds every visitor's excess.
+  since a capped site sheds every visitor's excess, and neither does the
+  rate level's own zone while the level is `strict` or `lockdown`, when
+  ordinary visitors hit it too. `limit_req_dry_run` lines never count.
 - A client that gets 404 or 410 for `clients.unique_404` (10) distinct
   paths in `clients.window` is blocked like any other client rule, so a
   scanner trying random URLs is caught before the error rule. Missing

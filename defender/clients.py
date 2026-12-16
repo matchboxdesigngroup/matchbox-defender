@@ -165,6 +165,8 @@ class ClientDetector:
         self.cfg = cfg
         self._never = tuple(cfg.ip_never_block)
 
+    ignore_zones = frozenset()
+
     def set_exempt(self, networks):
         """Networks never counted on top of ip.never_block (the rate whitelist)."""
         nets = []
@@ -268,13 +270,17 @@ class ClientDetector:
         """Feed one ErrorRecord: requests refused by a `deny` rule, and
         requests shed by limit_req, which never reach the access-log counters
         (they end 403/429/503 or are not counted). Site cap zones are left
-        out: a capped site sheds every visitor's excess, not one client's."""
+        out: a capped site sheds every visitor's excess, not one client's.
+        So is any zone in `ignore_zones`: watch puts the rate level's zone
+        there while the level is strict or lockdown, when ordinary visitors
+        are expected to hit it."""
         if erec is None or erec.client is None or erec.time is None:
             return []
         if erec.kind == "access_forbidden":
             rule, threshold, window = ("denied", self.cfg.clients_deny_threshold,
                                        self.cfg.clients_deny_window)
-        elif erec.kind == "limit_req" and not (erec.zone or "").startswith("sitecap"):
+        elif erec.kind == "limit_req" and not (erec.zone or "").startswith("sitecap") \
+                and erec.zone not in self.ignore_zones:
             rule, threshold, window = ("limit_req", self.cfg.clients_limit_req_threshold,
                                        self.cfg.clients_limit_req_window)
         else:

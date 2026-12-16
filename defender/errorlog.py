@@ -44,6 +44,8 @@ class ErrorRecord:
 
 def classify(message):
     low = message.lower()
+    if "dry run" in low and "limiting requests" in low:
+        return "limit_req_dry_run"   # logged, not rejected (limit_req_dry_run on)
     for kind, needle in CLASSES:
         if (needle.search(low) if hasattr(needle, "search") else needle in low):
             return kind

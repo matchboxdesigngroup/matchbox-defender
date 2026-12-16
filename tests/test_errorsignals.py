@@ -90,6 +90,31 @@ class TestDetector(unittest.TestCase):
         recs = [deny(i, "2001:db8::%x" % i) for i in range(20)]
         self.assertEqual([b.client for b in run(ClientDetector(cfg()), recs)], ["2001:db8::/64"])
 
+    def test_dry_run_lines_do_not_count(self):
+        line = LIMIT.replace("limiting requests, excess", "limiting requests, dry run, excess")
+        recs = [P.parse(line % (at(i) + ("perip", "203.0.113.7"))) for i in range(60)]
+        self.assertEqual(recs[0].kind, "limit_req_dry_run")
+        self.assertEqual(run(ClientDetector(cfg()), recs), [])
+
+    def test_ignored_zones_do_not_count(self):
+        det = ClientDetector(cfg())
+        det.ignore_zones = frozenset(["perip"])
+        self.assertEqual(run(det, [limit(i) for i in range(60)]), [])
+        self.assertEqual(len(run(det, [limit(i, zone="login") for i in range(60)])), 1)
+
+    def test_watch_ignores_perip_at_strict(self):
+        from defender import watch
+        w = watch.Watcher.__new__(watch.Watcher)
+        w.cfg = cfg(clients_mode="enforce")
+        w.cdet = ClientDetector(w.cfg)
+        for level, ignored in (("normal", frozenset()), ("strict", frozenset(["perip"])),
+                               ("lockdown", frozenset(["perip"]))):
+            with mock.patch("defender.ipblock.load_state", return_value={"entries": {}}), \
+                    mock.patch("defender.ratelimit.load_state",
+                               return_value={"level": level, "whitelist": []}):
+                w.sync_client_state()
+            self.assertEqual(w.cdet.ignore_zones, ignored, level)
+
     def test_site_cap_zones_do_not_count(self):
         recs = [limit(i, "198.51.100.%d" % (i % 3), "sitecap20") for i in range(200)]
         self.assertEqual(run(ClientDetector(cfg()), recs), [])
