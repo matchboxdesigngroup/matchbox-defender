@@ -167,15 +167,15 @@ class TestServerRelay(unittest.TestCase):
         self.sync("web-01", events=[item(1)])
         c = self.srv.client()
         c.login()
-        page = c.get("/fleet").text
-        self.assertIn("192.0.2.7/32", page)
-        self.assertIn("Stop sharing", page)
+        rows = c.api("GET", "/fleet").json()["blocks"]
+        self.assertEqual(rows[0]["ip"], "192.0.2.7/32")
         fid = self.srv.db.scalar("SELECT id FROM fleet_blocks")
-        self.assertEqual(c.post("/fleet/%d/cancel" % fid, {}).status, 303)
-        self.assertIn("cancelled", c.get("/fleet").text)
+        self.assertEqual(c.api("POST", "/fleet/%d/cancel" % fid).status, 200)
+        self.assertEqual(c.api("GET", "/fleet").json()["blocks"][0]["state"], "cancelled")
         got = self.sync("web-02", events=[], fleet={"mode": "observe", "cursor": 0})
         self.assertEqual(got["fleet_blocks"], [])
-        self.assertIn("fleet_block_cancelled", c.get("/audit").text)
+        actions = [r["action"] for r in c.api("GET", "/audit").json()["rows"]]
+        self.assertIn("fleet_block_cancelled", actions)
         # A resend of the cancelled event does not bring it back.
         self.sync("web-01", events=[item(1)])
         self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM fleet_blocks"), 1)

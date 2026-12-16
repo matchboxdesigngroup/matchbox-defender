@@ -6,6 +6,7 @@ import io
 import json
 import time
 import unittest
+from urllib.parse import urlencode as query
 
 from server_helper import LiveServer
 
@@ -101,35 +102,35 @@ class TestPages(unittest.TestCase):
     def test_list_and_pagination(self):
         for i in range(events.PAGE_SIZE + 5):
             add_event(self.srv.db, self.aid, i, self.now - i, path="/p%d" % i)
-        res = self.c.get("/events")
+        res = self.c.api("GET", "/events")
         self.assertEqual(res.status, 200)
-        self.assertIn("%d events" % (events.PAGE_SIZE + 5), res.text)
-        self.assertIn("/p0<", res.text)
-        self.assertNotIn("/p%d<" % (events.PAGE_SIZE + 1), res.text)
-        self.assertIn("Older", res.text)
-        res = self.c.get("/events?page=2")
-        self.assertIn("/p%d<" % (events.PAGE_SIZE + 1), res.text)
-        self.assertIn("Newer", res.text)
-        self.assertEqual(self.c.get("/events?page=-4").status, 200)
-        self.assertEqual(self.c.get("/events?page=999999999").status, 200)
+        got = res.json()
+        self.assertEqual((got["total"], got["pages"]), (events.PAGE_SIZE + 5, 2))
+        paths = [r["path"] for r in got["rows"]]
+        self.assertEqual(paths[0], "/p0")
+        self.assertNotIn("/p%d" % (events.PAGE_SIZE + 1), paths)
+        paths = [r["path"] for r in self.c.api("GET", "/events?page=2").json()["rows"]]
+        self.assertIn("/p%d" % (events.PAGE_SIZE + 1), paths)
+        self.assertEqual(self.c.api("GET", "/events?page=-4").status, 200)
+        self.assertEqual(self.c.api("GET", "/events?page=999999999").status, 200)
 
-    def test_hostile_values_escaped(self):
+    def test_hostile_values_filter_as_text(self):
         add_event(self.srv.db, self.aid, 1, self.now, path="/<img src=x onerror=alert(1)>",
                   reason="<script>", host='"><b>')
-        res = self.c.get('/events?q=<script>&host="><b>')
+        res = self.c.api("GET", "/events?" + query({"q": "<script>", "host": '"><b>'}))
         self.assertEqual(res.status, 200)
-        self.assertNotIn("<script>", res.text)
-        self.assertNotIn("<img", res.text)
-        self.assertIn("&lt;img", res.text)
+        self.assertEqual(res.headers["Content-Type"].split(";")[0], "application/json")
+        self.assertEqual([r["path"] for r in res.json()["rows"]],
+                         ["/<img src=x onerror=alert(1)>"])
 
     def test_detail(self):
         add_event(self.srv.db, self.aid, 1, self.now, observe=True, reason="r")
         eid = self.srv.db.scalar("SELECT id FROM events")
-        res = self.c.get("/events/%d" % eid)
+        res = self.c.api("GET", "/events/%d" % eid)
         self.assertEqual(res.status, 200)
-        self.assertIn("would block", res.text)
-        self.assertIn("&quot;observe&quot;: true", res.text)
-        self.assertEqual(self.c.get("/events/999").status, 404)
+        self.assertEqual(res.json()["label"], "would block")
+        self.assertIs(res.json()["record"]["observe"], True)
+        self.assertEqual(self.c.api("GET", "/events/999").status, 404)
 
     def test_csv_export(self):
         add_event(self.srv.db, self.aid, 1, self.now, path="/=HYPERLINK(1)", reason="+cmd")
@@ -158,7 +159,7 @@ class TestPages(unittest.TestCase):
 
     def test_needs_login(self):
         c = self.srv.client()
-        self.assertEqual(c.get("/events").status, 303)
+        self.assertEqual(c.api("GET", "/events").status, 401)
         self.assertEqual(c.get("/events.csv").status, 303)
 
 

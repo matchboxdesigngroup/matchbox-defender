@@ -170,22 +170,23 @@ class TestState(unittest.TestCase):
 class TestPages(AgentApiBase):
     def test_agents_page_and_token_flow(self):
         self.c.login()
-        res = self.c.get("/agents")
-        self.assertIn("No agents yet", res.text)
-        res = self.c.post("/agents/tokens", {"note": "<b>rollout</b>", "ttl": "1h", "uses": "10"})
-        self.assertEqual(res.status, 303)
-        res = self.c.get("/agents")
-        self.assertIn("matchbox-defender agent enroll http://127.0.0.1", res.text)
-        self.assertIn("&lt;b&gt;rollout&lt;/b&gt;", res.text)
-        import re
-        token = re.search(r"(mdt_[A-Za-z0-9_-]+)", res.text).group(1)
-        self.assertNotIn(token, self.c.get("/agents").text)  # shown once
+        self.assertEqual(self.c.api("GET", "/agents").json()["agents"], [])
+        res = self.c.api("POST", "/agents/tokens",
+                         {"note": "<b>rollout</b>", "ttl": "1h", "uses": "10"})
+        self.assertEqual(res.status, 201)
+        token = res.json()["token"]
+        self.assertTrue(token.startswith("mdt_"))
+        self.assertIn("matchbox-defender agent enroll http://127.0.0.1", res.json()["commands"][0])
+        listing = self.c.api("GET", "/agents")
+        self.assertEqual(listing.json()["tokens"][0]["note"], "<b>rollout</b>")
+        self.assertEqual(listing.json()["tokens"][0]["uses_left"], 10)
+        self.assertNotIn(token, listing.text)  # shown once
         self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM enroll_tokens"), 1)
         self.assertEqual(self.enroll(token).status, 201)
-        res = self.c.get("/agents")
-        self.assertIn("web-01", res.text)
+        names = [a["name"] for a in self.c.api("GET", "/agents").json()["agents"]]
+        self.assertEqual(names, ["web-01"])
         tid = self.srv.db.scalar("SELECT id FROM enroll_tokens")
-        self.c.post("/agents/tokens/%d/revoke" % tid)
+        self.assertEqual(self.c.api("POST", "/agents/tokens/%d/revoke" % tid).status, 200)
         self.assertEqual(self.enroll(token, name="web-02").status, 401)
 
     def test_detail_revoke_delete(self):
@@ -196,18 +197,19 @@ class TestPages(AgentApiBase):
             "check": {"findings": [{"status": "fail", "check": "running", "message": "no nginx"}]},
             "events": [event(0, path="/<script>")]})
         self.c.login()
-        res = self.c.get("/agents/%d" % body["agent_id"])
+        path = "/agents/%d" % body["agent_id"]
+        res = self.c.api("GET", path)
         self.assertEqual(res.status, 200)
-        self.assertIn("observe", res.text)
-        self.assertIn("no nginx", res.text)
-        self.assertIn("/&lt;script&gt;", res.text)
-        self.assertNotIn("/<script>", res.text)
-        self.assertEqual(self.c.post("/agents/%d/delete" % body["agent_id"]).status, 400)
-        self.c.post("/agents/%d/revoke" % body["agent_id"])
+        got = res.json()
+        self.assertEqual(got["mode"], "observe")
+        self.assertEqual(got["check"][0]["message"], "no nginx")
+        self.assertEqual(got["blocks"][0]["path"], "/<script>")
+        self.assertEqual(self.c.api("POST", path + "/delete").status, 400)
+        self.c.api("POST", path + "/revoke")
         self.assertEqual(self.sync(body["agent_key"], {}).status, 401)
-        self.assertEqual(self.c.post("/agents/%d/delete" % body["agent_id"]).status, 303)
+        self.assertEqual(self.c.api("POST", path + "/delete").status, 200)
         self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM events"), 0)
-        self.assertEqual(self.c.get("/agents/%d" % body["agent_id"]).status, 404)
+        self.assertEqual(self.c.api("GET", path).status, 404)
         actions = {r["action"] for r in self.srv.db.all("SELECT action FROM audit")}
         self.assertTrue({"agent_enrolled", "agent_revoked", "agent_deleted"} <= actions)
 
@@ -221,10 +223,11 @@ class TestPages(AgentApiBase):
         self.assertEqual(res.status, 200, res.text)
         self.assertEqual(self.sync(body["agent_key"], {"check": {"findings": 1}}).status, 200)
         self.c.login()
-        self.assertEqual(self.c.get("/agents").status, 200)
-        res = self.c.get("/agents/%d" % body["agent_id"])
+        self.assertEqual(self.c.api("GET", "/agents").status, 200)
+        res = self.c.api("GET", "/agents/%d" % body["agent_id"])
         self.assertEqual(res.status, 200, res.text)
-        self.assertIn("1700000000 (expired)", res.text)
+        block = res.json()["blocks"][0]
+        self.assertEqual((block["expires"], block["expired"]), ("1700000000", True))
 
     def test_retention(self):
         from defender_server import maintenance
@@ -247,13 +250,14 @@ class TestPages(AgentApiBase):
 
     def test_enroll_command_uses_forwarded_host(self):
         self.c.login()
-        self.c.post("/agents/tokens", {"ttl": "1h", "uses": "1"})
-        res = self.c.get("/agents", headers={"X-Forwarded-Host": "dash.example"})
-        self.assertIn("agent enroll http://dash.example mdt_", res.text)
+        res = self.c.api("POST", "/agents/tokens", {"ttl": "1h", "uses": "1"},
+                         headers={"X-Forwarded-Host": "dash.example"})
+        self.assertIn("agent enroll http://dash.example mdt_", res.json()["commands"][0])
 
     def test_pages_need_login(self):
-        self.assertEqual(self.c.get("/agents").status, 303)
-        self.assertEqual(self.c.post("/agents/tokens", csrf=False).status, 303)
+        self.assertEqual(self.c.api("GET", "/agents").status, 401)
+        self.assertEqual(self.c.api("POST", "/agents/tokens", csrf=False).status, 401)
+
 
 
 if __name__ == "__main__":

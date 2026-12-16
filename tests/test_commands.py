@@ -100,10 +100,9 @@ class TestLifecycle(TempEnv):
         return self.srv.db.one("SELECT * FROM commands WHERE id = ?", (cid,))
 
     def test_block_round_trip(self):
-        self.c.get("/agents/%d" % self.aid)
-        res = self.c.post("/agents/%d/commands/block" % self.aid,
-                          {"host": "a.example", "path": "/old.php", "ttl": "1h", "reason": "x"})
-        self.assertEqual(res.status, 303)
+        res = self.c.api("POST", "/agents/%d/commands/block" % self.aid,
+                         {"host": "a.example", "path": "/old.php", "ttl": "1h", "reason": "x"})
+        self.assertEqual(res.status, 201)
         cid = self.srv.db.scalar("SELECT id FROM commands")
         self.assertEqual(self.state(cid)["state"], "queued")
         self.a.sync_once()                       # delivered and run
@@ -117,23 +116,23 @@ class TestLifecycle(TempEnv):
         self.a.sync_once()                       # nothing runs twice
         self.assertEqual(len(self.ran), 1)
         self.assertEqual(self.a.state["commands"]["unacked"], [])
-        page = self.c.get("/agents/%d" % self.aid).text
-        self.assertIn("1 paths blocked now", page)
-        audit = self.c.get("/audit?action=command_queued").text
-        self.assertIn("block a.example /old.php", audit)
+        page = self.c.api("GET", "/agents/%d" % self.aid).json()
+        self.assertEqual(page["commands"][0]["summary"], "1 paths blocked now")
+        audit = self.c.api("GET", "/audit?action=command_queued").json()
+        self.assertIn("block a.example /old.php", audit["rows"][0]["detail"])
 
     def test_failed_unblock(self):
-        self.c.get("/agents/%d" % self.aid)
-        self.c.post("/agents/%d/commands/unblock" % self.aid, {"host": "a.example", "path": "/x"})
+        self.c.api("POST", "/agents/%d/commands/unblock" % self.aid,
+                   {"host": "a.example", "path": "/x"})
         self.a.sync_once()
         self.a.sync_once()
         row = self.srv.db.one("SELECT * FROM commands")
         self.assertEqual(row["state"], "failed")
-        self.assertIn("nginx -t failed", self.c.get("/agents/%d" % self.aid).text)
+        page = self.c.api("GET", "/agents/%d" % self.aid).json()
+        self.assertEqual(page["commands"][0]["summary"], "nginx -t failed")
 
     def test_lost_result_is_resent_not_rerun(self):
-        self.c.get("/agents/%d" % self.aid)
-        self.c.post("/agents/%d/commands/prune" % self.aid)
+        self.c.api("POST", "/agents/%d/commands/prune" % self.aid)
         self.a.sync_once()
         with mock.patch.object(self.a.transport, "post", side_effect=agent.ToolError("down")):
             with self.assertRaises(agent.ToolError):
@@ -146,8 +145,7 @@ class TestLifecycle(TempEnv):
         self.assertEqual(self.srv.db.scalar("SELECT state FROM commands"), "done")
 
     def test_sent_but_unanswered_expires(self):
-        self.c.get("/agents/%d" % self.aid)
-        self.c.post("/agents/%d/commands/prune" % self.aid)
+        self.c.api("POST", "/agents/%d/commands/prune" % self.aid)
         self.srv.db.execute("UPDATE commands SET state = 'sent', sent_at = 1, created = created - ?",
                             (commands.EXPIRE_AFTER + 1,))
         self.a.sync_once()
@@ -155,16 +153,14 @@ class TestLifecycle(TempEnv):
         self.assertEqual(self.srv.db.scalar("SELECT state FROM commands"), "expired")
 
     def test_late_result_updates_expired_command(self):
-        self.c.get("/agents/%d" % self.aid)
-        self.c.post("/agents/%d/commands/prune" % self.aid)
+        self.c.api("POST", "/agents/%d/commands/prune" % self.aid)
         self.a.sync_once()                     # delivered and run
         self.srv.db.execute("UPDATE commands SET state = 'expired'")
         self.a.sync_once()                     # result arrives late
         self.assertEqual(self.srv.db.scalar("SELECT state FROM commands"), "done")
 
     def test_crash_mid_command_is_not_rerun(self):
-        self.c.get("/agents/%d" % self.aid)
-        self.c.post("/agents/%d/commands/prune" % self.aid)
+        self.c.api("POST", "/agents/%d/commands/prune" % self.aid)
         with mock.patch.object(agent, "run_cli_json", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.a.sync_once()
@@ -178,8 +174,7 @@ class TestLifecycle(TempEnv):
         self.assertIn("not re-run", row["output"])
 
     def test_expiry(self):
-        self.c.get("/agents/%d" % self.aid)
-        self.c.post("/agents/%d/commands/prune" % self.aid)
+        self.c.api("POST", "/agents/%d/commands/prune" % self.aid)
         self.srv.db.execute("UPDATE commands SET created = created - ?",
                             (commands.EXPIRE_AFTER + 1,))
         self.a.sync_once()
@@ -198,12 +193,12 @@ class TestLifecycle(TempEnv):
         self.assertEqual(self.ran, [])
 
     def test_bad_input_and_revoked(self):
-        self.c.get("/agents/%d" % self.aid)
-        res = self.c.post("/agents/%d/commands/block" % self.aid, {"host": "-x", "path": "/x"})
+        res = self.c.api("POST", "/agents/%d/commands/block" % self.aid,
+                         {"host": "-x", "path": "/x"})
         self.assertEqual(res.status, 400)
-        self.assertEqual(self.c.post("/agents/%d/commands/flush" % self.aid).status, 404)
+        self.assertEqual(self.c.api("POST", "/agents/%d/commands/flush" % self.aid).status, 404)
         self.srv.db.execute("UPDATE agents SET revoked = 1")
-        self.assertEqual(self.c.post("/agents/%d/commands/prune" % self.aid).status, 400)
+        self.assertEqual(self.c.api("POST", "/agents/%d/commands/prune" % self.aid).status, 400)
         self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM commands"), 0)
 
     def test_results_for_other_agents_ignored(self):
@@ -216,10 +211,9 @@ class TestLifecycle(TempEnv):
         self.a.sync_once()
         self.assertEqual(self.state(cid)["state"], "sent")
 
-    def test_unblock_button_on_blocks(self):
-        page = self.c.get("/agents/%d" % self.aid).text
-        self.assertIn('action="/agents/%d/commands/unblock"' % self.aid, page)
-        self.assertIn('name="path" value="/p0"', page)
+    def test_blocks_listed_for_unblock(self):
+        page = self.c.api("GET", "/agents/%d" % self.aid).json()
+        self.assertIn("/p0", [b["path"] for b in page["blocks"]])
 
 
 class TestAuditPage(unittest.TestCase):
@@ -232,11 +226,12 @@ class TestAuditPage(unittest.TestCase):
             for i in range(commands.AUDIT_PAGE + 3):
                 srv.db.execute("INSERT INTO audit (ts, username, action, target) VALUES (?,?,?,?)",
                                (i, "bot", "token_created", "<t%d>" % i))
-            res = c.get("/audit?user=bot")
-            self.assertIn("%d entries" % (commands.AUDIT_PAGE + 3), res.text)
-            self.assertIn("Older", res.text)
-            self.assertIn("&lt;t0&gt;", c.get("/audit?user=bot&page=2").text)
-            self.assertIn("login", c.get("/audit?action=login").text)
+            res = c.api("GET", "/audit?user=bot").json()
+            self.assertEqual(res["total"], commands.AUDIT_PAGE + 3)
+            self.assertEqual(res["pages"], 2)
+            page2 = c.api("GET", "/audit?user=bot&page=2").json()
+            self.assertIn("<t0>", [r["target"] for r in page2["rows"]])
+            self.assertEqual(c.api("GET", "/audit?action=login").json()["total"], 1)
         finally:
             srv.stop()
 

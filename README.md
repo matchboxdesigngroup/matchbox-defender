@@ -384,7 +384,9 @@ Wazuh decoder and rules are in `contrib/wazuh/`.
 server's agent, its event log, attack analytics, its configuration, and remote
 block/unblock. It runs on one separate host. Each fleet server runs
 `matchbox-defender agent`, which connects **out** to the dashboard over HTTPS,
-so fleet servers open no ports. Standard library only, SQLite storage.
+so fleet servers open no ports. The server is Python standard library only,
+with SQLite storage; the browser app is React with the
+[Astryx](https://github.com/meta/astryx) design system, and ships prebuilt.
 
 | Page | What it shows |
 |------|---------------|
@@ -412,6 +414,20 @@ It listens on `127.0.0.1:8640`. Put nginx in front for TLS with
 Back up `/var/lib/matchbox-defender-server/defender.db` (it holds users,
 agents, events and config history), for example with
 `sqlite3 defender.db ".backup backup.db"`.
+
+### Change the browser app
+
+The app's source is in `dashboard/` (Vite, React, TypeScript, Astryx). Its
+build is committed in `defender_server/static/app/`, so installing the
+dashboard needs no Node. After changing the source, rebuild and commit both:
+
+```sh
+cd dashboard && npm ci && npm run build   # type-checks, then builds
+npm run dev   # live reload on :5173, proxying /api to a server on :8640
+```
+
+CI rebuilds it and fails if the committed build is out of date. The app talks
+to the server only through the JSON API under `/api/ui/`.
 
 ### Enroll a fleet server
 
@@ -466,8 +482,9 @@ Remove it on one server with `matchbox-defender ip remove`.
 ### Security model
 
 - Admins sign in with a password (PBKDF2); sessions are server-side, cookies
-  are `HttpOnly`, `Secure`, `SameSite=Strict`; every form has a CSRF token and
-  cross-site POSTs are refused; failed logins are throttled. Only hashes of
+  are `HttpOnly`, `Secure`, `SameSite=Strict`; every change carries a CSRF
+  token in a header and cross-site POSTs are refused; scripts load only from
+  the dashboard itself (CSP `script-src 'self'`); failed logins are throttled. Only hashes of
   passwords, session tokens, enrollment tokens and agent keys are stored.
 - Agents verify the dashboard's TLS certificate (`--ca-file` for a private CA),
   refuse redirects, and authenticate with their own key. Revoke a key on the

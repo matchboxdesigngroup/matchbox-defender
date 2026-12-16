@@ -1,0 +1,55 @@
+/* The few rules Astryx components don't cover: the chart's marks (SVG takes
+   theme tokens through CSS, not attributes) and full-width text editors. */
+
+:root {
+  /* Chart series: automatic blocks, manual or dashboard blocks. */
+  --md-series-1: light-dark(#2f6fde, #6ea8ff);
+  --md-series-2: light-dark(#e8772e, #ffa463);
+}
+
+.md-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.md-chart .grid line {
+  stroke: var(--color-border);
+}
+.md-chart text {
+  fill: var(--color-text-secondary);
+  font-family: var(--font-family-body);
+  font-size: 12px;
+}
+.md-chart .s1 {
+  fill: var(--md-series-1);
+}
+.md-chart .s2 {
+  fill: var(--md-series-2);
+}
+.md-legend.s1 {
+  background: var(--md-series-1);
+}
+.md-legend.s2 {
+  background: var(--md-series-2);
+}
+.md-chart .col:hover .hit {
+  fill: var(--color-overlay-hover);
+}
+.md-legend {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.md-minibar {
+  display: block;
+  width: 120px;
+  height: 8px;
+}
+.md-minibar rect {
+  fill: var(--md-series-1);
+}
+.md-mono textarea {
+  font-family: var(--font-family-code);
+  font-size: var(--font-size-sm);
+}

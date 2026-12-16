@@ -34,3 +34,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker run --rm -v "$PWD":/src -w /src ${{ matrix.image }} tests/smoke_install.sh
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: dashboard/.nvmrc
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      # Type-checks, then builds into defender_server/static/app.
+      - run: npm run build
+      - name: Committed build matches the source
+        run: |
+          git status --porcelain -- ../defender_server/static/app
+          test -z "$(git status --porcelain -- ../defender_server/static/app)"

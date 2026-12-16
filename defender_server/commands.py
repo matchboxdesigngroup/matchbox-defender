@@ -1,4 +1,4 @@
-"""Remote actions: block, unblock and prune queued for an agent, and the audit page.
+"""Remote actions: block, unblock and prune queued for an agent; their audit trail.
 
 A command is validated here, queued, handed to the agent in its next sync,
 run there as `matchbox-defender <action> ... --json --source dashboard` with
@@ -11,11 +11,8 @@ import json
 import re
 
 from defender_server import agents as agents_mod
-from defender_server import html
-from defender_server.agents import as_dict, as_text, get_agent, post_button
+from defender_server.agents import as_text
 from defender_server.db import audit, now
-from defender_server.html import csrf_field, join, link, page, render, table, tag
-from defender_server.web import HTTPError, Response, redirect
 
 ACTIONS = ("block", "unblock", "prune")
 TTLS = ("", "30m", "1h", "6h", "24h", "7d", "30d")
@@ -117,43 +114,7 @@ def sync_hook(app, agent, payload, response):
                                      "args": json.loads(row["args"])})
 
 
-# ------------------------------------------------------------------- pages
-
-BLOCK_FORM = """
-<form method="post" action="/agents/${id}/commands/block" class="card filters">${csrf}
-  <label>Site <input name="host" list="sites-${id}" required size="26"></label>
-  <datalist id="sites-${id}">${sites}</datalist>
-  <label>Path <input name="path" required size="36" placeholder="/wp-content/old.php"></label>
-  <label>Block for <select name="ttl">${ttls}</select></label>
-  <label>Reason <input name="reason" maxlength="200" size="24"></label>
-  <button>Block path</button>
-</form>
-"""
-
-STATE_BADGES = {"queued": "muted", "sent": "warn", "done": "ok", "failed": "bad",
-                "expired": "muted"}
-
-
-def detail_section(app, req, agent):
-    if agent["revoked"]:
-        return tag("span", "")
-    status = as_dict(agents_mod.loads(agent["status_json"], {}))
-    sites = sorted(as_dict(status.get("per_host")).keys())
-    ttl_opts = join(tag("option", t or "default (block.duration)", value=t) for t in TTLS)
-    body = tag("h2", "Actions")
-    body += render(BLOCK_FORM, id=agent["id"], csrf=csrf_field(req), ttls=ttl_opts,
-                   sites=join(tag("option", "", value=s) for s in sites))
-    body += tag("div", post_button("/agents/%d/commands/prune" % agent["id"],
-                                   "Prune expired blocks", req, "secondary"), class_="actions")
-    rows = app.db.all("SELECT * FROM commands WHERE agent_id = ? ORDER BY id DESC LIMIT 15",
-                      (agent["id"],))
-    if rows:
-        body += table(["#", "Queued", "By", "Command", "State", "Result"],
-                      [[r["id"], html.ts(r["created"]), r["created_by"] or "-",
-                        tag("code", " ".join([r["action"]] + json.loads(r["args"]))),
-                        tag("span", r["state"], class_="badge " + STATE_BADGES.get(r["state"], "")),
-                        _summary(r)] for r in rows])
-    return body
+# ---------------------------------------------------------------- helpers
 
 
 def _summary(row):
@@ -171,89 +132,13 @@ def _summary(row):
     return ""
 
 
-def block_actions(app, req, agent, block):
-    if agent["revoked"] or not isinstance(block.get("host"), str) \
-            or not isinstance(block.get("path"), str):
-        return tag("span", "")
-    return render('<form method="post" action="/agents/${id}/commands/unblock" class="inline">'
-                  '${csrf}<input type="hidden" name="host" value="${host}">'
-                  '<input type="hidden" name="path" value="${path}">'
-                  '<button class="secondary">Unblock</button> '
-                  '<label class="inline"><input type="checkbox" name="pin" value="1"> pin</label>'
-                  '</form>', id=agent["id"], csrf=csrf_field(req), host=block["host"],
-                  path=block["path"])
-
-
-def command_post(app, req):
-    agent = get_agent(app, req.params["id"])
-    action = req.params["action"]
-    if action not in ACTIONS:
-        raise HTTPError(404)
-    if agent["revoked"]:
-        raise HTTPError(400, "this agent is revoked")
-    try:
-        args = build_args(action, req.form, req.session["username"])
-    except CommandError as exc:
-        raise HTTPError(400, str(exc))
-    queue(app.db, agent, action, args, req.session["username"], req.client_ip)
-    return redirect("/agents/%d" % agent["id"])
-
-
-def audit_page(app, req):
-    user = (req.query.get("user") or "").strip()[:64]
-    action = (req.query.get("action") or "").strip()[:64]
-    try:
-        n = min(max(int(req.query.get("page", "1")), 1), 1000)
-    except ValueError:
-        n = 1
-    clauses, args = [], []
-    if user:
-        clauses.append("username = ?")
-        args.append(user)
-    if action:
-        clauses.append("action = ?")
-        args.append(action)
-    where = " AND ".join(clauses) or "1"
-    total = app.db.scalar("SELECT COUNT(*) FROM audit WHERE " + where, args)
-    rows = app.db.all("SELECT * FROM audit WHERE %s ORDER BY id DESC LIMIT ? OFFSET ?" % where,
-                      args + [AUDIT_PAGE, (n - 1) * AUDIT_PAGE])
-    actions = [r[0] for r in app.db.all("SELECT DISTINCT action FROM audit ORDER BY action")]
-    form = tag("form", join([
-        tag("label", join(["User", tag("input", "", name="user", value=user, size="16")])),
-        tag("label", join(["Action", tag("select", join(
-            [tag("option", "Any", value="")] +
-            [tag("option", a, value=a, selected="selected" if a == action else None)
-             for a in actions]), name="action")])),
-        tag("button", "Filter"), link("/audit", "Reset")]),
-        method="get", action="/audit", class_="filters")
-    body = form + tag("p", "%d entries" % total, class_="muted")
-    body += table(["Time", "User", "Action", "Target", "Detail", "Address"],
-                  [[html.ts(r["ts"]), r["username"] or "-", r["action"], r["target"] or "",
-                    r["detail"] or "", r["ip"] or ""] for r in rows], empty="No entries.")
-    nav = []
-    if n > 1:
-        nav.append(link(html.url("/audit", user=user, action=action, page=n - 1), "← Newer"))
-    if n * AUDIT_PAGE < total:
-        nav.append(link(html.url("/audit", user=user, action=action, page=n + 1), "Older →"))
-    body += tag("div", join(tag("span", x) for x in nav), class_="pager")
-    return Response(page(req, "Audit log", body))
-
-
 def register(app):
     from defender_server import maintenance
-    r = app.router
-    r.add("POST", "/agents/<int:id>/commands/<action>", command_post)
-    r.add("GET", "/audit", audit_page)
-    for registry, fn in ((agents_mod.SYNC_HOOKS, sync_hook),
-                         (agents_mod.DETAIL_SECTIONS, detail_section),
-                         (agents_mod.BLOCK_ACTIONS, block_actions)):
-        if fn not in registry:
-            registry.append(fn)
-    task = _expire_task
-    if task not in maintenance.TASKS:
-        maintenance.TASKS.append(task)
-    if ("/audit", "Audit") not in html.NAV:
-        html.NAV.append(("/audit", "Audit"))
+    if sync_hook not in agents_mod.SYNC_HOOKS:
+        agents_mod.SYNC_HOOKS.append(sync_hook)
+    if _expire_task not in maintenance.TASKS:
+        maintenance.TASKS.append(_expire_task)
+
 
 
 def _expire_task(app):
