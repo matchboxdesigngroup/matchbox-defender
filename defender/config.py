@@ -57,6 +57,14 @@ DEFAULTS = {
         "static": "css js mjs map png jpg jpeg gif svg webp avif ico bmp tif tiff "
                   "woff woff2 ttf otf eot mp4 webm mp3 ogg wav pdf txt xml",
     },
+    "escalation": {
+        # An automatic block re-triggered within repeat_window of the last one
+        # ending lasts repeat_factor times longer, up to max_duration.
+        "repeat_window": "7d",
+        "repeat_factor": "4",
+        "max_duration": "7d",
+        "history_days": "30",
+    },
     "rate": {
         # Circuit breaker for automatic level changes; manual ones never count.
         "max_auto_changes_per_hour": "6",
@@ -117,6 +125,10 @@ class Config:
     clients_error_threshold: int = 30
     clients_duration: int = 3600
     clients_static: frozenset = frozenset()
+    escalation_repeat_window: int = 604800
+    escalation_repeat_factor: int = 4
+    escalation_max_duration: int = 604800
+    escalation_history_days: int = 30
     rate_max_auto_changes_per_hour: int = 6
     access: tuple = ()
     error: tuple = ()
@@ -165,6 +177,12 @@ class Config:
                 "error_threshold": self.clients_error_threshold,
                 "duration": d(self.clients_duration),
                 "static": " ".join(sorted(self.clients_static)),
+            },
+            "escalation": {
+                "repeat_window": d(self.escalation_repeat_window),
+                "repeat_factor": self.escalation_repeat_factor,
+                "max_duration": d(self.escalation_max_duration),
+                "history_days": self.escalation_history_days,
             },
             "rate": {
                 "max_auto_changes_per_hour": self.rate_max_auto_changes_per_hour,
@@ -337,6 +355,14 @@ def parse_config(text, source="<config>"):
                                      clients["error_threshold"], 2),
         clients_duration=clients_duration,
         clients_static=clients_static,
+        escalation_repeat_window=_duration(errors, "escalation.repeat_window",
+                                           raw["escalation"]["repeat_window"]),
+        escalation_repeat_factor=_int(errors, "escalation.repeat_factor",
+                                      raw["escalation"]["repeat_factor"], 1),
+        escalation_max_duration=_duration(errors, "escalation.max_duration",
+                                          raw["escalation"]["max_duration"]),
+        escalation_history_days=_int(errors, "escalation.history_days",
+                                     raw["escalation"]["history_days"], 1),
         rate_max_auto_changes_per_hour=_int(errors, "rate.max_auto_changes_per_hour",
                                             raw["rate"]["max_auto_changes_per_hour"], 1),
         access=tuple(logs["access"].split()),

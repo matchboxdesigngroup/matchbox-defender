@@ -46,6 +46,8 @@ STATE_FILE = "ip-state.json"
 # many networks inside a minute trip the circuit breaker.
 BREAKER_WINDOW = 60
 HUMAN_SOURCES = ("manual", "dashboard")
+# Blocks relayed from another server: never escalated (they never re-share).
+NO_ESCALATION_SOURCES = ("fleet",)
 
 
 def paths():
@@ -194,6 +196,8 @@ def load_state():
             meta = meta if isinstance(meta, dict) else {}
             clean[cidr] = {"added": meta.get("added"), "expires": meta.get("expires"),
                            "reason": meta.get("reason") or "", "source": meta.get("source") or ""}
+            if meta.get("repeat"):
+                clean[cidr]["repeat"] = int(meta["repeat"])
         return {"entries": clean, "_recovered": False}
     recovered = parse_entries(apply.read_text(env_path("IP_ENTRIES")))
     for meta in recovered.values():
@@ -443,7 +447,8 @@ def change(cfg, out, mutate, action, source, reason="", dry_run=False, force=Fal
         for cidr in sort_networks(set(entries) - set(before)) + list(result.get("updated") or []):
             meta = entries[cidr]
             events.emit("ip_block", ip=cidr, duration=(durations or {}).get(cidr),
-                        source=meta.get("source") or source, reason=meta.get("reason") or reason)
+                        source=meta.get("source") or source, reason=meta.get("reason") or reason,
+                        repeat=meta.get("repeat") or 0)
         for cidr in sort_networks(set(before) - set(entries)):
             events.emit("ip_expire" if cidr in expired else "ip_unblock", ip=cidr,
                         source="auto" if cidr in expired else source, reason=reason)
@@ -494,6 +499,10 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
     covered = covering_entry(entries, cidr, now)
     if covered is not None and covered != cidr:
         return {"status": "covered", "network": cidr, "covered_by": covered}
+    repeat = 0
+    if source not in HUMAN_SOURCES + NO_ESCALATION_SOURCES:
+        from defender import escalation
+        duration, repeat = escalation.plan("ips", cidr, duration, cfg, now)
     reasons = safety_findings(cidr, cfg, dump if dump is not None else _dump_for_guards())
     if reasons:
         events.emit("suppressed", ip=cidr, source=source, reason="; ".join(reasons),
@@ -510,8 +519,8 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
             return {"status": "circuit_breaker", "network": cidr}
     if observe:
         events.emit("ip_block", ip=cidr, duration=duration, source=source, reason=reason,
-                    observe=True)
-        return {"status": "observe", "network": cidr}
+                    observe=True, repeat=repeat)
+        return {"status": "observe", "network": cidr, "repeat": repeat}
     expires = iso(now + datetime.timedelta(seconds=duration)) if duration else None
 
     def mutate(current):
@@ -526,6 +535,8 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
         current[cidr] = {"added": existing.get("added") or iso(now), "expires": expires_at,
                          "reason": existing.get("reason") or clean_comment(reason),
                          "source": existing.get("source") or clean_comment(source)}
+        if repeat or existing.get("repeat"):
+            current[cidr]["repeat"] = max(repeat, int(existing.get("repeat") or 0))
         return current, {"updated": [cidr] if existing else [], "expired": expired}
     try:
         result = change(cfg, out, mutate, "block", source, reason, defer=defer, now=now,
@@ -533,8 +544,14 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
     except ToolError as exc:
         return {"status": "failed", "network": cidr, "error": exc.message,
                 "exit_code": exc.exit_code}
+    if source not in HUMAN_SOURCES + NO_ESCALATION_SOURCES:
+        from defender import escalation
+        try:
+            escalation.record("ips", [(cidr, duration, repeat)], cfg, now)
+        except (OSError, ToolError):
+            pass  # the block stands; only its history is lost
     return {"status": "blocked", "network": cidr, "reloaded": result["reloaded"],
-            "expires": expires}
+            "expires": expires, "duration": duration, "repeat": repeat}
 
 
 # ---------------------------------------------------------------- commands
@@ -637,6 +654,9 @@ def cmd_remove(args, out):
         return entries, {"removed": removed, "missing": missing}
     result = change(cfg, out, mutate, "remove", _source(args), args.reason,
                     dry_run=args.dry_run, force=args.force, defer=args.defer)
+    if not args.dry_run and result.get("removed"):
+        from defender import escalation
+        escalation.clear_quietly("ips", result["removed"], out)
     _say_result(out, result, _addresses)
     return EXIT_OK
 
@@ -652,6 +672,9 @@ def cmd_flush(args, out):
                         EXIT_USAGE)
     result = change(_load_cfg(args), out, lambda e: ({}, {"removed": sort_networks(e)}), "flush",
                     _source(args), dry_run=args.dry_run, force=args.force, defer=args.defer)
+    if not args.dry_run:
+        from defender import escalation
+        escalation.clear_quietly("ips", None, out)
     _say_result(out, result, _addresses)
     return EXIT_OK
 
@@ -693,7 +716,7 @@ def list_rows(entries, now):
         rows.append({"network": cidr, "added": meta.get("added"), "expires": meta.get("expires"),
                      "remaining": int((exp - now).total_seconds()) if exp else None,
                      "expired": bool(exp and exp <= now), "source": meta.get("source") or "",
-                     "reason": meta.get("reason") or ""})
+                     "reason": meta.get("reason") or "", "repeat": int(meta.get("repeat") or 0)})
     return rows
 
 
@@ -705,13 +728,13 @@ def cmd_list(args, out):
     if not rows:
         out.say("No addresses blocked.")
         return EXIT_OK
-    fmt = "%-20s %-21s %-10s %-10s %s"
-    out.say(fmt % ("NETWORK", "ADDED", "EXPIRES", "SOURCE", "REASON"))
+    fmt = "%-20s %-21s %-10s %-10s %6s %s"
+    out.say(fmt % ("NETWORK", "ADDED", "EXPIRES", "SOURCE", "REPEAT", "REASON"))
     for r in rows:
         expires = ("never" if r["expires"] is None else "EXPIRED" if r["expired"]
                    else "in " + human_duration_floor(r["remaining"]))
         out.say(fmt % (r["network"], r["added"] or "unknown", expires,
-                       (r["source"] or "-")[:10], r["reason"] or "-"))
+                       (r["source"] or "-")[:10], r["repeat"] or "-", r["reason"] or "-"))
     return EXIT_OK
 
 
@@ -761,6 +784,7 @@ def status(now=None):
         drift = ("%s has %d entries but state has %d; run `matchbox-defender apply`"
                  % (entries_path, len(parse_entries(current)), len(entries)))
     return {"count": len(entries), "expired": expired_entries(entries, now), "drift": drift,
+            "repeats": sum(1 for m in entries.values() if (m or {}).get("repeat")),
             "state_recovered": state["_recovered"], "entries_path": entries_path,
             "conf_path": conf}
 
@@ -770,7 +794,8 @@ def cmd_status(args, out):
     shared = apply.load_state()
     s["pending_reload"] = bool(shared.get("pending_reload"))
     out.emit(s)
-    out.say("blocked:      %s" % _addresses(s["count"]))
+    out.say("blocked:      %s%s" % (_addresses(s["count"]), " (%d repeat offender%s)" % (
+        s["repeats"], "" if s["repeats"] == 1 else "s") if s.get("repeats") else ""))
     out.say("expired:      %d%s" % (len(s["expired"]), " (run `matchbox-defender ip prune`)"
                                     if s["expired"] else ""))
     out.say("pending:      %s" % ("yes, run `matchbox-defender apply`" if s["pending_reload"] else "no"))

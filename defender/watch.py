@@ -13,7 +13,7 @@ import signal
 import sys
 import time
 
-from defender import apply, events, nginxgen
+from defender import apply, escalation, events, nginxgen
 from defender.accesslog import AccessLogParser, open_log
 from defender.common import EXIT_OK, Out, ToolError, display, env_path, iso, parse_duration, utcnow
 from defender.config import build_site_map, load_config
@@ -378,19 +378,24 @@ class Watcher:
         if not self.observe and now - self.last_apply < self.cfg.reload_interval:
             return
         decisions, self.pending = self.pending, []
+        stamp = utcnow()
+        history = escalation.load()
         if self.observe:
             for d in decisions:
+                duration, repeat = escalation.plan("paths", nginxgen.map_key(d.host, d.path),
+                                                   self.cfg.duration, self.cfg, stamp, history)
                 events.emit("block", host=d.host, path=d.path, hits=d.hits, clients=d.clients,
-                            window=self.cfg.window, duration=self.cfg.duration,
-                            source="auto", observe=True)
+                            window=self.cfg.window, duration=duration,
+                            source="auto", observe=True, repeat=repeat)
             return
         decisions = self.lookup_successes(decisions)
-        stamp = utcnow()
         recs = []
         for d in decisions:
+            duration, repeat = escalation.plan("paths", nginxgen.map_key(d.host, d.path),
+                                               self.cfg.duration, self.cfg, stamp, history)
             try:
-                recs.append(apply.make_block(d.host, d.path, self.cfg.duration, stamp,
-                                             hits=d.hits, clients=d.clients, source="auto"))
+                recs.append(apply.make_block(d.host, d.path, duration, stamp, hits=d.hits,
+                                             clients=d.clients, source="auto", repeat=repeat))
             except ToolError as exc:
                 log("warn", "cannot block", host=d.host, path=d.path, reason=exc.message)
         if not recs:
@@ -410,6 +415,12 @@ class Watcher:
                 reason=exc.message, backoff="%ds" % self.backoff)
             return
         self.backoff, self.last_apply = 0.0, time.time()
+        by_key = {nginxgen.map_key(r["host"], r["path"]): r for r in recs}
+        try:
+            escalation.record("paths", [(k, by_key[k]["duration"], by_key[k].get("repeat"))
+                                        for k in result["added"] if k in by_key], self.cfg)
+        except (OSError, ToolError) as exc:
+            log("warn", "cannot save block history", reason=getattr(exc, "message", exc))
         log("info", "applied", added=len(result["added"]), extended=len(result["extended"]),
             expired=len(result["expired"]), total=result["count"],
             reloaded=result.get("reloaded"))
