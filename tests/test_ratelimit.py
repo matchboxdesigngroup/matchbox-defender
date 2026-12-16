@@ -373,12 +373,23 @@ class TestChangePath(Base):
         with self.assertRaises(ToolError) as ctx:
             self.set("strict")
         self.assertEqual(ctx.exception.exit_code, EXIT_VALIDATION)
-        self.assertIn("still have the previous one", ctx.exception.message)
+        self.assertIn("still has the previous configuration", ctx.exception.message)
         self.assertIn("perip", ctx.exception.detail["reload_output"])
-        self.assertTrue(apply.load_state()["pending_reload"])
-        # The file on disk moved; state did not, so status shows the drift.
-        self.assertIn("rate=3r/s", self.conf_text())
-        self.assertIn("state says normal", rl.status()["drift"])
+        # Disk, state and the running nginx all stay at normal: a later reload
+        # by any command cannot make an unrecorded level live.
+        self.assertIn("rate=10r/s", self.conf_text())
+        self.assertEqual(rl.current_level(), "normal")
+        self.assertIsNone(rl.status()["drift"])
+
+    def test_pending_reload_is_not_already_active(self):
+        self.set("normal")
+        state = apply.load_state()
+        state["pending_reload"] = True
+        apply.save_state(state)
+        result = self.set("normal")
+        self.assertTrue(result["reloaded"])
+        self.assertEqual(self.reloads(), 2)
+        self.assertFalse(apply.load_state()["pending_reload"])
 
     def test_dry_run_changes_nothing(self):
         self.set("normal")
@@ -427,6 +438,30 @@ class TestReloadRefusal(Base):
         self.assertEqual(rl.current_level(), "normal")
         self.assertEqual(len(self.events_of("apply_failed")), 1)
 
+    def test_only_master_logs_are_watched(self):
+        main, site = os.path.join(self.tmp, "main.log"), os.path.join(self.tmp, "site.log")
+        self.write(main, "")
+        self.write(site, "")
+        dump = ("# configuration file /etc/nginx/nginx.conf:\nerror_log %s;\nhttp {\n"
+                "    server {\n        error_log %s;\n    }\n}\n" % (main, site))
+        offsets = rl.error_log_offsets(dump)
+        self.assertIn(main, offsets)
+        self.assertNotIn(site, offsets)
+
+    def test_reload_refusal_reads_past_a_busy_log(self):
+        self.refusal.stop()
+        try:
+            log = os.path.join(self.tmp, "error.log")
+            self.write(log, "")
+            offsets = {log: 0}
+            with open(log, "a") as fh:
+                fh.write("2026/01/01 00:00:01 [warn] limiting requests, by zone \"perip\"\n"
+                         * 3000)
+                fh.write("2026/01/01 00:00:02 [emerg] 1#1: the one that matters\n")
+            self.assertIn("matters", rl.reload_refusal(offsets, wait=0))
+        finally:
+            self.refusal.start()
+
     def test_reload_refusal_reads_only_new_lines(self):
         self.refusal.stop()
         try:
@@ -456,6 +491,35 @@ class TestPinAndBreaker(Base):
         state = rl.load_state()
         self.assertEqual((state["level"], state["pinned"], state["source"]),
                          ("normal", False, "auto"))
+
+    def test_pin_is_rechecked_under_the_lock(self):
+        """An operator's pin that lands after the detector decided, but before
+        it got the lock, wins."""
+        self.set("normal", source="auto")
+        real_enter = apply.Lock.__enter__
+
+        def operator_gets_there_first(lock):
+            got = real_enter(lock)
+            state = rl.load_state()
+            state.update(level="lockdown", pinned=True, source="manual")
+            rl.save_state(state)
+            return got
+        with mock.patch.object(apply.Lock, "__enter__", operator_gets_there_first):
+            result = self.set("strict", source="auto")
+        self.assertEqual(result["status"], "pinned")
+        self.assertEqual(rl.current_level(), "lockdown")
+
+    def test_refusal_happens_inside_change(self):
+        self.set("lockdown")
+        seen = []
+        real_change = rl.change
+
+        def spy(cfg, out, target, *a, **kw):
+            seen.append(target)
+            return real_change(cfg, out, target, *a, **kw)
+        with mock.patch.object(rl, "change", side_effect=spy):
+            self.assertEqual(self.set("strict", source="auto")["status"], "pinned")
+        self.assertEqual(len(seen), 1)  # the check ran in the target, under the lock
 
     def test_dashboard_counts_as_a_person(self):
         self.set("normal", source="dashboard")
@@ -518,6 +582,13 @@ class TestCommands(Base):
         self.assertEqual(len(self.events_of("rate_deny")), 1)
         self.assertEqual(self.cli("rate", "deny", "127.0.0.1"), 0)   # not present: no-op
         self.assertEqual(self.cli("rate", "allow", "nonsense"), 1)
+        self.assertEqual(self.cli("rate", "allow", "203.0.113.7/8"), 1)   # 16M addresses
+        self.assertNotIn("203.0.0.0/8", self.conf_text())
+        self.assertEqual(self.cli("rate", "allow", "0.0.0.0/0"), 1)
+        self.assertEqual(self.cli("rate", "allow", "2001:db8::/32"), 1)
+        self.assertEqual(self.cli("rate", "allow", "203.0.113.0/24"), 0)
+        self.assertEqual(self.cli("rate", "allow", "10.0.0.0/8", "--force"), 0)
+        self.assertIn("10.0.0.0/8 1;", self.conf_text())
 
     def test_set_rejects_unknown_level(self):
         with self.assertRaises(SystemExit) as ctx:
@@ -568,14 +639,37 @@ class TestCheck(Base):
         found, _ = self.collect("# configuration file /etc/nginx/nginx.conf:\nhttp {}\n")
         self.assertEqual(found["rate_included"][0], "fail")
 
-    def test_duplicate_zone_fails(self):
+    def test_duplicate_zone_warns_until_rate_is_used_then_fails(self):
         dump = ("# configuration file /etc/nginx/conf.d/old.conf:\n"
                 "limit_req_zone $binary_remote_addr zone=perip:10m rate=5r/s;\n")
         found, _ = self.collect(dump)
-        self.assertEqual(found["rate_zone"][0], "fail")
+        self.assertEqual(found["rate_zone"][0], "warn")
         self.assertIn("old.conf", found["rate_zone"][1])
+        self.write(self.conf, rl.generate_config(rl.LEVEL_BY_NAME["normal"], []))
+        found, _ = self.collect(dump)
+        self.assertEqual(found["rate_zone"][0], "fail")
 
-    def test_counts_429s_from_error_logs(self):
+    def test_counts_429s_from_access_logs(self):
+        now = utcnow()
+        fmt = lambda t: t.strftime("%d/%b/%Y:%H:%M:%S +0000")  # noqa: E731
+        lines = ['1.2.3.%d - - [%s] "GET / HTTP/1.1" %d 5 "-" "ua"' % (i, fmt(now), st)
+                 for i, st in enumerate((200, 429, 429, 200))]
+        lines.append('9.9.9.9 - - [%s] "GET / HTTP/1.1" 429 5 "-" "ua"'
+                     % fmt(now - datetime.timedelta(hours=3)))
+        log = os.path.join(self.tmp, "site-access.log")
+        self.write(log, "\n".join(lines) + "\n")
+        self.cfg = config.parse_config("[logs]\naccess = %s\n" % log)
+        self.write(self.conf, rl.generate_config(rl.LEVEL_BY_NAME["normal"], []))
+        found, details = self.collect("# configuration file %s:\n" % self.conf)
+        self.assertEqual((details["rate_429_last_hour"], details["rate_requests_last_hour"]),
+                         (2, 4))
+        self.assertEqual(details["rate_unique_clients_sampled"], 5)
+        self.assertEqual(found["rate_zone_size"][0], "ok")
+
+    def test_capacity_is_for_128_byte_states(self):
+        self.assertEqual(rl.zone_capacity(), 80000)
+
+    def test_counts_delays_from_error_logs(self):
         now = datetime.datetime.now()
         stamp = now.strftime("%Y/%m/%d %H:%M:%S")
         old = (now - datetime.timedelta(hours=3)).strftime("%Y/%m/%d %H:%M:%S")
@@ -586,12 +680,7 @@ class TestCheck(Base):
             '%s [error] 1#1: *3 limiting requests, excess: 10.5 by zone "perip", client: 1.2.3.4' % old,
             '%s [error] 1#1: *4 limiting requests, excess: 1 by zone "other", client: 1.2.3.4' % stamp,
         ]) + "\n")
-        self.cfg = config.parse_config("[logs]\nerror = %s\n" % log)
-        self.write(self.conf, rl.generate_config(rl.LEVEL_BY_NAME["normal"], []))
-        found, details = self.collect("# configuration file %s:\n" % self.conf)
-        self.assertEqual(found["rate_included"][0], "ok")
-        self.assertEqual((details["rate_rejected_last_hour"], details["rate_delayed_last_hour"]),
-                         (1, 1))
+        self.assertEqual(rl.error_log_counts([log], now), (1, 1))
 
 
 @unittest.skipIf(NGINX is None, "nginx not installed")

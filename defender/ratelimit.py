@@ -46,7 +46,12 @@ STATE_FILE = "rate-state.json"
 HUMAN_SOURCES = ("manual", "dashboard")
 BREAKER_WINDOW = 3600
 HISTORY_KEEP = 100
-STATES_PER_MB = 16000
+# nginx docs: about 16 thousand 64-byte or 8 thousand 128-byte states per MB.
+# A $binary_remote_addr state is 128 bytes on 64-bit platforms.
+STATES_PER_MB = 8000
+# rate allow refuses anything looser than these without --force, as ip add does.
+BROAD_V4_PREFIX = 24
+BROAD_V6_PREFIX = 48
 
 
 class Level:
@@ -288,13 +293,19 @@ def zone_declarations(dump_text):
 
 
 def error_log_offsets(dump_text):
-    """{error log path: size} for the logs a reload refusal could land in:
-    every `error_log` file in the config, `-e` from the nginx arguments, and
-    Ubuntu's default."""
+    """{error log path: size} for the logs the master writes a refused reload
+    to: `-e` from the nginx arguments, the main-context `error_log` of
+    nginx.conf, and Ubuntu's compiled-in default. Per-site error logs are
+    left out: the master never logs there, and their unrelated lines must
+    not read as a refusal."""
     from defender.common import nginx_args
-    paths = re.findall(r"^\s*error_log\s+([^\s;]+)", dump_text or "", re.M)
+    from defender.nginxconf import split_dump
     argv = nginx_args()
-    paths += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-e"]
+    paths = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-e"]
+    files = split_dump(dump_text or "")
+    if files:
+        # Column 0 of the main file: main context (http-level lines are indented).
+        paths += re.findall(r"^error_log\s+([^\s;]+)", files[0][1], re.M)
     paths.append("/var/log/nginx/error.log")
     found = {}
     for p in paths:
@@ -305,7 +316,7 @@ def error_log_offsets(dump_text):
             found[p] = os.path.getsize(p)
         except OSError:
             continue
-    return dict(list(found.items())[:10])
+    return found
 
 
 def reload_refusal(offsets, wait=1.0):
@@ -317,12 +328,22 @@ def reload_refusal(offsets, wait=1.0):
             try:
                 with open(path, "rb") as fh:
                     fh.seek(start)
-                    new = fh.read(65536).decode("utf-8", "replace")
+                    # Everything since the reload, in chunks: a busy log can
+                    # gain far more than one read's worth in a second.
+                    rest = b""
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        lines = (rest + chunk).split(b"\n")
+                        rest = lines.pop()
+                        for line in lines:
+                            if b"[emerg]" in line:
+                                return line.decode("utf-8", "replace").strip()
+                    if b"[emerg]" in rest:
+                        return rest.decode("utf-8", "replace").strip()
             except OSError:
                 continue
-            for line in new.splitlines():
-                if "[emerg]" in line:
-                    return line.strip()
         if time.monotonic() >= deadline:
             return None
         time.sleep(0.1)
@@ -407,7 +428,8 @@ def _change(cfg, out, target, action, source, reason, dry_run, force, observe, n
             state["source"], state["reason"] = source, reason
         state.update(level=level.name, whitelist=whitelist, pinned=pinned)
 
-    if current and same_config(current, candidate):
+    pending = bool(apply.load_state().get("pending_reload"))
+    if current and same_config(current, candidate) and not (pending and not dry_run):
         result["reason"] = "already active"
         if not dry_run and (state["_recovered"] or pinned != state["pinned"]
                             or whitelist != state["whitelist"] or level_moves):
@@ -442,10 +464,13 @@ def _change(cfg, out, target, action, source, reason, dry_run, force, observe, n
     logs = error_log_offsets(dump)
     code, rout, rerr = run(nginx_cmd("-s", "reload"))
     if code != 0:
-        _mark_reload(pending_reload=True)
-        raise ToolError("nginx -t passed but `nginx -s reload` failed. The new config is on "
-                        "disk at %s; the running workers still have the previous one (level "
-                        "%s)." % (path, previous.name), EXIT_VALIDATION,
+        # The running workers keep the previous config. Put the previous file
+        # back too, so disk, state and nginx agree and a later reload (by any
+        # defender command) does not make an unrecorded level live.
+        apply.restore(saved)
+        raise ToolError("nginx -t passed but `nginx -s reload` failed, so the running nginx "
+                        "still has the previous configuration (level %s). %s was restored to "
+                        "match; nothing changed." % (previous.name, path), EXIT_VALIDATION,
                         {"reload_output": (rout + rerr).strip()})
     # `-s reload` only delivers the signal, so it exits 0 even when the master
     # then refuses the new config (a changed zone key is exactly that, and
@@ -469,6 +494,14 @@ def _change(cfg, out, target, action, source, reason, dry_run, force, observe, n
 
 # ---------------------------------------------------------------- Python API
 
+class _Refused(Exception):
+    """An automatic change the pin or the circuit breaker stops."""
+
+    def __init__(self, status, state, event, why):
+        super().__init__(why)
+        self.status, self.level, self.event, self.why = status, state["level"], event, why
+
+
 def apply_level(level, source="auto", reason="", cfg=None, out=None, observe=False,
                 dry_run=False, force=False, now=None):
     """Move to `level` for a detector or the dashboard. -> result dict with
@@ -484,24 +517,29 @@ def apply_level(level, source="auto", reason="", cfg=None, out=None, observe=Fal
     cfg, out, now = cfg or load_config(), out or Out(quiet=True), now or utcnow()
     lv = get_level(level)
     human = source in HUMAN_SOURCES
-    state = load_state()
-    base = {"previous": state["level"], "level": state["level"]}
-    if not human and lv.name != state["level"]:
-        if state["pinned"]:
-            events.emit("suppressed", level=lv.name, previous_level=state["level"], source=source,
-                        observe=observe, reason="rate level %s is pinned by a %s change; "
-                        "`matchbox-defender rate auto` hands it back"
-                        % (state["level"], state.get("source") or "manual"))
-            return dict(base, status="pinned")
-        if auto_changes(state, now) >= cfg.rate_max_auto_changes_per_hour:
-            events.emit("circuit_breaker", level=lv.name, previous_level=state["level"],
-                        source=source, observe=observe,
-                        reason="%d automatic rate level changes in the last hour "
-                        "(rate.max_auto_changes_per_hour=%d)"
-                        % (auto_changes(state, now), cfg.rate_max_auto_changes_per_hour))
-            return dict(base, status="circuit_breaker")
-    result = change(cfg, out, lambda s: (lv, s["whitelist"], True if human else None),
-                    "set", source, reason, dry_run=dry_run, force=force, observe=observe, now=now)
+
+    def target(s):
+        # Checked on state read under the apply lock, so an operator's pin
+        # that lands just before cannot be overwritten.
+        if not human and lv.name != s["level"]:
+            if s["pinned"]:
+                raise _Refused("pinned", s, "suppressed", "rate level %s is pinned by a %s "
+                               "change; `matchbox-defender rate auto` hands it back"
+                               % (s["level"], s.get("source") or "manual"))
+            n = auto_changes(s, now)
+            if n >= cfg.rate_max_auto_changes_per_hour:
+                raise _Refused("circuit_breaker", s, "circuit_breaker",
+                               "%d automatic rate level changes in the last hour "
+                               "(rate.max_auto_changes_per_hour=%d)"
+                               % (n, cfg.rate_max_auto_changes_per_hour))
+        return lv, s["whitelist"], True if human else None
+    try:
+        result = change(cfg, out, target, "set", source, reason, dry_run=dry_run, force=force,
+                        observe=observe, now=now)
+    except _Refused as refused:
+        events.emit(refused.event, level=lv.name, previous_level=refused.level, source=source,
+                    observe=observe, reason=refused.why)
+        return {"status": refused.status, "previous": refused.level, "level": refused.level}
     status = ("observe" if observe else "dry_run" if dry_run
               else "set" if result["reloaded"] else "unchanged")
     return dict(result, status=status, previous=result["previous"], level=lv.name)
@@ -610,21 +648,58 @@ def zone_capacity():
     return int(int(ZONE_SIZE.rstrip("m")) * STATES_PER_MB)
 
 
+def recent_access(cfg, now, lines=5000, logs=20):
+    """(429s in the last hour, requests in the last hour, unique clients seen)
+    from the tail of each access log, or None when none could be read."""
+    import datetime
+    from defender.accesslog import AccessLogParser
+    from defender.check import tail_lines
+    try:
+        parser = AccessLogParser(cfg.format)
+    except ValueError:
+        return None
+    cutoff = now - datetime.timedelta(hours=1)
+    limited = total = 0
+    clients, read_any = set(), False
+    for log in cfg.access_logs()[:logs]:
+        try:
+            tail = tail_lines(log, lines)
+        except OSError:
+            continue
+        read_any = True
+        for line in tail:
+            rec = parser.parse(line)
+            if rec is None:
+                continue
+            if rec.client:
+                clients.add(rec.client)
+            try:
+                recent = rec.time >= cutoff
+            except TypeError:
+                recent = True
+            if recent:
+                total += 1
+                limited += rec.status == 429
+    return (limited, total, clients) if read_any else None
+
+
 def check_findings(cfg, dump, add, details):
-    """Rate limiting findings for the top-level `check`."""
+    """Rate limiting findings for the top-level `check`. Problems that only
+    matter once `rate` is used are warnings until the rate file exists."""
     import datetime
     import glob
-    code, vout, verr = run(nginx_cmd("-V"))
-    if "--without-http_limit_req_module" in (vout + verr):
-        add("fail", "rate_module", "this nginx was built --without-http_limit_req_module; "
-            "rate levels cannot work")
     s = status()
     path = conf_path()
+    serious = "fail" if s["config_present"] else "warn"
+    code, vout, verr = run(nginx_cmd("-V"))
+    if "--without-http_limit_req_module" in (vout + verr):
+        add(serious, "rate_module", "this nginx was built --without-http_limit_req_module; "
+            "rate levels cannot work")
     conflicts = zone_declarations(dump)
     if conflicts:
-        add("fail", "rate_zone", "zone %r is also declared in %s; nginx refuses a duplicate "
-            "zone name, so `rate set` will fail until it is removed"
-            % (ZONE_NAME, ", ".join(conflicts)))
+        add(serious, "rate_zone", "zone %r is also declared in %s; nginx refuses a duplicate "
+            "zone name, so `rate set` %s until it is removed"
+            % (ZONE_NAME, ", ".join(conflicts), "fails" if s["config_present"] else "will fail"))
     if not s["config_present"]:
         add("ok", "rate", "rate limiting is not in use (`matchbox-defender rate set normal` "
             "enables it)")
@@ -639,25 +714,27 @@ def check_findings(cfg, dump, add, details):
     if s["drift"]:
         add("warn", "rate_sync", s["drift"] + "; re-run `matchbox-defender rate set %s`"
             % s["level"])
-    logs = sorted({p for g in cfg.error for p in glob.glob(g)})[:50]
-    counts = error_log_counts(logs, datetime.datetime.now())
-    if counts is not None:
-        details.update(rate_rejected_last_hour=counts[0], rate_delayed_last_hour=counts[1])
-        add("ok", "rate_429s", "last hour on zone %r: %d requests rejected (429), %d delayed"
-            % (ZONE_NAME, counts[0], counts[1]))
-    clients = set()
-    from defender.check import tail_lines
-    for log in cfg.access_logs()[:20]:
-        try:
-            clients.update(line.split(" ", 1)[0] for line in tail_lines(log, 2000) if line)
-        except OSError:
-            continue
-    if clients:
-        ratio = len(clients) / float(zone_capacity())
-        details["rate_unique_clients_sampled"] = len(clients)
-        msg = ("zone %s:%s holds about %d client states; %d unique clients in recent access "
-               "logs (%.1f%%)" % (ZONE_NAME, ZONE_SIZE, zone_capacity(), len(clients), ratio * 100))
-        add("fail" if ratio >= 0.8 else "warn" if ratio >= 0.5 else "ok", "rate_zone_size", msg)
+    # 429s come from the access logs: limit_req logs rejections at warn and
+    # delays at notice, which the default `error_log ... error` level drops.
+    access = recent_access(cfg, utcnow())
+    if access is not None:
+        limited, total, clients = access
+        details.update(rate_429_last_hour=limited, rate_requests_last_hour=total)
+        msg = "last hour: %d of %d logged requests got 429" % (limited, total)
+        logs = sorted({p for g in cfg.error for p in glob.glob(g)})[:50]
+        counts = error_log_counts(logs, datetime.datetime.now())
+        if counts is not None and counts[1]:
+            details["rate_delayed_last_hour"] = counts[1]
+            msg += ", %d delayed (error log)" % counts[1]
+        add("ok", "rate_429s", msg)
+        if clients:
+            ratio = len(clients) / float(zone_capacity())
+            details["rate_unique_clients_sampled"] = len(clients)
+            msg = ("zone %s:%s holds about %d client states; %d unique clients in recent "
+                   "access logs (%.1f%%)" % (ZONE_NAME, ZONE_SIZE, zone_capacity(),
+                                             len(clients), ratio * 100))
+            add("fail" if ratio >= 0.8 else "warn" if ratio >= 0.5 else "ok",
+                "rate_zone_size", msg)
 
 
 # ---------------------------------------------------------------- commands
@@ -735,8 +812,26 @@ def cmd_off(args, out):
     return _manual_change(args, out, lambda s: LEVEL_BY_NAME["off"], "off")
 
 
+def broad_findings(cidr):
+    """Why exempting `cidr` is dangerous; empty when it is fine."""
+    net = ipaddress.ip_network(cidr)
+    limit = BROAD_V4_PREFIX if net.version == 4 else BROAD_V6_PREFIX
+    if net.prefixlen < limit:
+        return ["%s covers %s addresses (anything looser than /%d needs --force)"
+                % (cidr, format(net.num_addresses, ","), limit)]
+    return []
+
+
 def cmd_allow(args, out):
     cidr = normalise_cidr(args.cidr)
+    typed = args.cidr.strip()
+    if "/" in typed and cidr != typed:
+        out.warn("NOTE: %s has host bits set; exempting the network %s" % (typed, cidr))
+    reasons = broad_findings(cidr)
+    if reasons and not args.force:
+        raise ToolError("refusing to exempt %s from rate limiting: %s. Re-run with --force if "
+                        "you are certain." % (cidr, "; ".join(reasons)), EXIT_USAGE,
+                        {"cidr": cidr, "reasons": reasons})
     result = change(_load_cfg(args), out,
                     lambda s: (LEVEL_BY_NAME[s["level"]], s["whitelist"] + [cidr], None),
                     "allow", _source(args), args.reason, dry_run=args.dry_run, force=args.force,

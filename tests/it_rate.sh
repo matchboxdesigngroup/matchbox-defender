@@ -29,7 +29,7 @@ pid $dir/nginx.pid;
 error_log $dir/error.log warn;
 events { worker_connections 256; }
 http {
-    log_format plain '\$remote_addr \$status';
+    log_format plain '\$remote_addr [\$time_local] "\$request" \$status';
     access_log $dir/access.log plain;
     client_body_temp_path $dir/cbt; proxy_temp_path $dir/pt; fastcgi_temp_path $dir/ft;
     uwsgi_temp_path $dir/ut; scgi_temp_path $dir/st;
@@ -62,7 +62,7 @@ start() { nginx -c "$1/nginx.conf" -p "$1" -e "$1/error.log" && sleep 0.5; }
 export MATCHBOX_DEFENDER_SKIP_ROOT_CHECK=1
 export MATCHBOX_DEFENDER_EVENT_LOG="$D/events.log"
 export MATCHBOX_DEFENDER_CONFIG="$D/defender.conf"
-printf '[block]\nreload_interval = 1s\n[logs]\nerror = %s/main/error.log\naccess = %s/main/access.log\n' \
+printf '[block]\nreload_interval = 1s\n[logs]\nerror = %s/main/error.log\naccess = %s/main/access.log\nformat = $remote_addr [$time_local] "$request" $status\n' \
     "$D" "$D" > "$D/defender.conf"
 T="$ROOT/bin/matchbox-defender"
 r() { "$T" --force "$@"; }   # --force: skip the reload throttle except where tested
@@ -207,6 +207,9 @@ r --quiet rate set strict
 out=$("$T" --json check 2>&1)
 echo "$out" | grep -q '"check": "rate_included"' && ok "check reports the rate file" || bad "check rate_included" "$out"
 echo "$out" | grep -q '"check": "rate_429s"' && ok "check counts 429s" || bad "check rate_429s"
+burst 40 "$PORT"; n=$("$T" --json check | jget '["details"]["rate_429_last_hour"]')
+[ "$n" -gt 0 ] && ok "check sees the 429s in the access log ($n)" || bad "check 429 count" "$n"
+out=$("$T" rate allow 198.51.0.0/16 2>&1); check "broad allow refused without --force" "$?" "1"
 "$T" --json status | jget '["rate"]["level"]' | grep -qx strict && ok "top-level status has the rate level" \
     || bad "top-level status rate"
 stop "$M"

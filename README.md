@@ -161,9 +161,9 @@ changes a zone's key, and `nginx -t` cannot see that, because a fresh process
 has no earlier zone to compare with. Whitelist changes go through the `geo`
 and `map` (`$rl_key`), so the key stays the same. `nginx -s reload` exits 0
 even when the running nginx then refuses the new config, so after each
-reload `rate` also looks for an `[emerg]` in the error log. If it finds one,
-it restores the previous file and fails, rather than leaving a file on disk
-that nginx is not running. `off` keeps the zone declared, so clients' state
+reload `rate` also looks for an `[emerg]` in nginx's main error log. If it
+finds one, or the reload exits non-zero, it restores the previous file and
+fails, rather than leaving a file on disk that nginx is not running. `off` keeps the zone declared, so clients' state
 survives a trip through `off`.
 
 ## Commands
