@@ -53,6 +53,7 @@ use() {
     export MATCHBOX_DEFENDER_IP_ENTRIES="$dir/blocked_ips.conf"
     export MATCHBOX_DEFENDER_IP_SNIPPET="$dir/snippets/blocklist.conf"
     export MATCHBOX_DEFENDER_RATE_CONF="$dir/conf.d/nginx-ratelimit.conf"
+    export MATCHBOX_DEFENDER_SITECAP_CONF="$dir/conf.d/matchbox-defender-sitecap.conf"
     export MATCHBOX_DEFENDER_RATE_LEGACY_STATE_DIR="$dir/legacy-state"
     export MATCHBOX_DEFENDER_STATE_DIR="$dir/state"
     export MATCHBOX_DEFENDER_NGINX_ARGS="-c $dir/nginx.conf -p $dir -e $dir/error.log"
@@ -258,6 +259,68 @@ echo "$out" | grep -q 'refused the reload' && ok "reports the refusal" || bad "r
 echo "$out" | grep -q 'previously it used' && ok "shows nginx's reason" || bad "shows nginx's reason" "$out"
 check "file restored to what nginx runs" "$(sha256sum "$RC" | cut -d' ' -f1)" "$orig"
 stop "$K"
+
+printf '\n-- site caps: total dynamic requests per site (#41) --\n'
+C="$D/cap"; CP=$((PORT + 4)); use "$C"
+mkdir -p "$C/conf.d" "$C/html" "$C/state" "$C/snippets"
+echo php > "$C/html/index.php"; echo css > "$C/html/style.css"
+cat > "$C/nginx.conf" <<CONF
+pid $C/nginx.pid;
+error_log $C/error.log warn;
+events { worker_connections 1024; }
+http {
+    log_format plain '\$remote_addr [\$time_local] "\$request" \$status \$host';
+    access_log $C/access.log plain;
+    client_body_temp_path $C/cbt; proxy_temp_path $C/pt; fastcgi_temp_path $C/ft;
+    uwsgi_temp_path $C/ut; scgi_temp_path $C/st;
+    include $C/conf.d/*.conf;
+    server { listen 127.0.0.1:$CP; server_name a.test; root $C/html; location / { index index.php; } }
+    server { listen 127.0.0.1:$CP; server_name b.test; root $C/html; location / { index index.php; } }
+}
+CONF
+start "$C" || bad "start cap nginx"
+CAPC="$MATCHBOX_DEFENDER_SITECAP_CONF"
+zones() { grep -E '^limit_req(_zone)? ' "$CAPC"; }
+# flood HOST PATH [COOKIE]: 50 clients (127.0.0.2-51), 6 requests each, at once.
+# -> how many of the 300 got 429.
+flood() {
+    python3 - "$CP" "$1" "$2" "${3:-}" <<'PY'
+import http.client, sys, threading
+port, host, path, cookie = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+codes = []
+def client(n):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10, source_address=("127.0.0.%d" % n, 0))
+    for _ in range(6):
+        h = {"Host": host}
+        if cookie:
+            h["Cookie"] = cookie
+        c.request("GET", path, headers=h); r = c.getresponse(); r.read(); codes.append(r.status)
+ts = [threading.Thread(target=client, args=(n,)) for n in range(2, 52)]
+[t.start() for t in ts]; [t.join() for t in ts]
+print(codes.count(429))
+PY
+}
+r --quiet rate cap a.test --rate 5; r --quiet rate uncap a.test
+z0=$(zones)
+r --quiet rate cap a.test; check "cap a.test exits 0" "$?" "0"
+z1=$(zones)
+r --quiet rate cap c.test --rate 5; r --quiet rate cap d.test --rate 80; r --quiet rate cap e.test
+zn=$(zones)
+check "zone lines identical with 0 and 1 capped sites" "$z1" "$z0"
+check "zone lines identical with 0 and many capped sites" "$zn" "$z0"
+r --quiet rate uncap c.test; r --quiet rate uncap d.test; r --quiet rate uncap e.test
+check "no [emerg] across cap changes" "$(grep -c emerg "$C/error.log")" "0"
+grep -q 'limit_req_status 429;' "$RC" && ok "rate file written so caps answer 429" || bad "rate file written"
+sleep 3
+n=$(flood a.test /index.php); [ "$n" -gt 100 ] && ok "flood of a capped PHP page gets 429s ($n/300)" || bad "capped flood" "$n 429s"
+n=$(flood a.test /style.css); check "static files on the capped site are never capped" "$n" "0"
+n=$(flood b.test /index.php); check "an uncapped site is unaffected" "$n" "0"
+n=$(flood a.test /index.php "wordpress_logged_in_abc=1"); check "logged-in WordPress users are exempt" "$n" "0"
+"$T" rate status | grep -q 'site caps:.*a.test 20r/s burst 40' && ok "rate status shows the cap" || bad "rate status shows the cap" "$("$T" rate status)"
+grep -q '"event":"site_cap".*"host":"a.test"\|"host":"a.test".*"event":"site_cap"' "$D/events.log" && ok "site_cap logged" || bad "site_cap logged"
+r --quiet rate uncap a.test; sleep 1
+n=$(flood a.test /index.php); check "uncapped again: no 429s" "$n" "0"
+stop "$C"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

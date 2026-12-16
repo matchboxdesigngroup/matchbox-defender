@@ -358,6 +358,62 @@ def _mark_reload(**fields):
 
 # ---------------------------------------------------------------- the change path
 
+def commit_and_reload(cfg, out, files, force, inert, kept):
+    """Write `files` ({path: text}) and reload nginx, or restore every one.
+
+    Shared by rate levels and site caps. `inert` says what an unread file
+    would mean, `kept` what the running nginx still has on a refusal.
+    -> (seconds waited for the reload window, nginx -t output, included).
+    Raises ToolError (exit 2/3) with the files restored.
+    """
+    shared = apply.load_state()
+    waited = 0.0 if force else apply.wait_for_reload_window(shared, cfg.reload_interval, out)
+    nginx_t, saved = apply.commit(files)
+    # nginx -t passing means the file is valid, not that nginx reads it. With
+    # no conf.d include it is inert, and a reload would report a change that
+    # limits nothing.
+    dump = apply.soft_dump()
+    included = True
+    for path in files:
+        read = apply.config_was_read(dump, path)
+        if read is False:
+            apply.restore(saved)
+            raise ToolError("%s is not read by the running nginx, so %s. Run "
+                            "`matchbox-defender setup` to add `include %s/*.conf;` inside the "
+                            "http block, then retry. Nothing was changed."
+                            % (path, inert, os.path.dirname(path)), EXIT_NO_NGINX)
+        if read is None:
+            included = None
+    logs = error_log_offsets(dump)
+    code, rout, rerr = run(nginx_cmd("-s", "reload"))
+    if code != 0:
+        # The running workers keep the previous config. Put the previous files
+        # back too, so disk, state and nginx agree and a later reload (by any
+        # defender command) does not make an unrecorded change live.
+        apply.restore(saved)
+        raise ToolError("nginx -t passed but `nginx -s reload` failed, so the running nginx "
+                        "still has the previous configuration (%s). %s restored to match; "
+                        "nothing changed." % (kept, ", ".join(files)), EXIT_VALIDATION,
+                        {"reload_output": (rout + rerr).strip()})
+    # `-s reload` only delivers the signal, so it exits 0 even when the master
+    # then refuses the new config (a changed zone key is exactly that, and
+    # `nginx -t` cannot see it). The refusal is an [emerg] in the error log.
+    refused = reload_refusal(logs)
+    if refused:
+        apply.restore(saved)
+        raise ToolError("nginx -t passed but the running nginx refused the reload, so it still "
+                        "has the previous configuration (%s). %s restored to match; "
+                        "nothing changed." % (kept, ", ".join(files)), EXIT_VALIDATION,
+                        {"reload_error": refused})
+    return waited, nginx_t, included
+
+
+def mark_reloaded():
+    """Record a successful reload in the shared apply state. -> that state."""
+    return _mark_reload(last_reload_epoch=time.time(), pending_reload=False,
+                        reload_count=int(apply.load_state().get("reload_count") or 0) + 1)
+
+
 def change(cfg, out, target, action, source="manual", reason="", dry_run=False, force=False,
            observe=False, now=None):
     """Make the rate limit `target(state)` live, with the audit log.
@@ -447,45 +503,12 @@ def _change(cfg, out, target, action, source, reason, dry_run, force, observe, n
                             EXIT_VALIDATION, {"nginx_t": output})
         return result
 
-    shared = apply.load_state()
-    waited = 0.0 if force else apply.wait_for_reload_window(shared, cfg.reload_interval, out)
-    result["nginx_t"], saved = apply.commit({path: candidate})
-    # nginx -t passing means the file is valid, not that nginx reads it. With
-    # no conf.d include it is inert, and a reload would report a level that
-    # limits nothing.
-    dump = apply.soft_dump()
-    included = apply.config_was_read(dump, path)
-    if included is False:
-        apply.restore(saved)
-        raise ToolError("%s is not read by the running nginx, so this level would limit "
-                        "nothing. Run `matchbox-defender setup` to add `include %s/*.conf;` "
-                        "inside the http block, then retry. Nothing was changed."
-                        % (path, os.path.dirname(path)), EXIT_NO_NGINX)
-    logs = error_log_offsets(dump)
-    code, rout, rerr = run(nginx_cmd("-s", "reload"))
-    if code != 0:
-        # The running workers keep the previous config. Put the previous file
-        # back too, so disk, state and nginx agree and a later reload (by any
-        # defender command) does not make an unrecorded level live.
-        apply.restore(saved)
-        raise ToolError("nginx -t passed but `nginx -s reload` failed, so the running nginx "
-                        "still has the previous configuration (level %s). %s was restored to "
-                        "match; nothing changed." % (previous.name, path), EXIT_VALIDATION,
-                        {"reload_output": (rout + rerr).strip()})
-    # `-s reload` only delivers the signal, so it exits 0 even when the master
-    # then refuses the new config (a changed zone key is exactly that, and
-    # `nginx -t` cannot see it). The refusal is an [emerg] in the error log.
-    refused = reload_refusal(logs)
-    if refused:
-        apply.restore(saved)
-        raise ToolError("nginx -t passed but the running nginx refused the reload, so it still "
-                        "has the previous configuration (level %s). %s was restored to match; "
-                        "nothing changed." % (previous.name, path), EXIT_VALIDATION,
-                        {"reload_error": refused})
+    waited, result["nginx_t"], included = commit_and_reload(
+        cfg, out, {path: candidate}, force,
+        "this level would limit nothing", "level %s" % previous.name)
     record(state)
     save_state(state)
-    shared = _mark_reload(last_reload_epoch=time.time(), pending_reload=False,
-                          reload_count=int(apply.load_state().get("reload_count") or 0) + 1)
+    shared = mark_reloaded()
     log()
     result.update(changed=True, reloaded=True, waited_seconds=round(waited, 2),
                   config_included=included, reload_count=shared["reload_count"])
@@ -881,7 +904,9 @@ def cmd_levels(args, out):
 
 
 def cmd_status(args, out):
+    from defender import sitecap
     s = status()
+    s["site_caps"] = sitecap.status()
     out.emit(s)
     out.say("level:        %s" % s["level"])
     if s["rate"]:
@@ -900,6 +925,11 @@ def cmd_status(args, out):
         out.say("pending:      yes, run `matchbox-defender apply`")
     if s["drift"]:
         out.say("WARNING:      %s" % s["drift"])
+    caps = s["site_caps"]
+    out.say("site caps:    %s" % (", ".join("%s %s burst %d" % (c["host"], c["rate"], c["burst"])
+                                            for c in caps["caps"]) or "(none)"))
+    if caps["drift"]:
+        out.say("WARNING:      %s" % caps["drift"])
     return EXIT_OK
 
 
@@ -931,12 +961,28 @@ def add_arguments(p, add_flags):
     new("allow", "exempt an address or network from rate limiting", True).add_argument("cidr")
     new("deny", "remove an address or network from the exemptions", True).add_argument("cidr")
     new("auto", "unpin: let automatic changes move the level again", True)
+    q = new("cap", "cap a site's total dynamic requests (static files and logged-in "
+            "WordPress users are exempt)", True)
+    q.add_argument("host", help="the site's server_name")
+    q.add_argument("--rate", default=None,
+                   help="requests per second: 5, 10, 20, 40 or 80 (default 20); burst is twice it")
+    new("uncap", "remove a site's cap", True).add_argument("host")
     return parsers
+
+
+def cmd_cap(args, out):
+    from defender import sitecap
+    return sitecap.cmd_cap(args, out)
+
+
+def cmd_uncap(args, out):
+    from defender import sitecap
+    return sitecap.cmd_uncap(args, out)
 
 
 COMMANDS = {"status": cmd_status, "levels": cmd_levels, "set": cmd_set, "up": cmd_up,
             "down": cmd_down, "off": cmd_off, "allow": cmd_allow, "deny": cmd_deny,
-            "auto": cmd_auto}
+            "auto": cmd_auto, "cap": cmd_cap, "uncap": cmd_uncap}
 
 
 def cmd_rate(args, out):

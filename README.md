@@ -205,6 +205,30 @@ finds one, or the reload exits non-zero, it restores the previous file and
 fails, rather than leaving a file on disk that nginx is not running. `off` keeps the zone declared, so clients' state
 survives a trip through `off`.
 
+### Site caps
+
+Per-client limits cannot stop many clients each sending a few requests, the
+shape that ties up PHP workers. `rate cap HOST` caps a site's *total*
+dynamic requests, so nginx answers the excess with a fast 429 instead of
+queueing it on PHP:
+
+    matchbox-defender rate cap shop.example            # 20r/s, burst 40
+    matchbox-defender rate cap shop.example --rate 40  # 40r/s, burst 80
+    matchbox-defender rate uncap shop.example
+
+Static files (`clients.static` extensions) and logged-in WordPress users
+(a `wordpress_logged_in_` cookie) are never counted. HOST is the server
+block's first `server_name`. Every site starts uncapped.
+
+Caps live in their own file, `conf.d/matchbox-defender-sitecap.conf`. It
+declares one zone per rate tier (5, 10, 20, 40 and 80 r/s, burst twice the
+rate), always, so its `limit_req_zone` lines are identical whichever sites
+are capped and a cap change is only a `map` edit plus a reload. nginx fixes a
+zone's rate, which is why `--rate` takes a tier. The 429 comes from the rate
+limit file's `limit_req_status`; `rate cap` writes that file at level `off`
+if it does not exist yet. Automatic cap changes share the
+`rate.max_auto_changes_per_hour` circuit breaker; manual ones do not count.
+
 ## Commands
 
 | Command | Purpose |
@@ -225,6 +249,7 @@ survives a trip through `off`.
 | `rate set LEVEL`, `rate up`, `rate down`, `rate off` | change the level (pins it) |
 | `rate allow CIDR`, `rate deny CIDR` | exempt a network from rate limiting, or stop exempting it |
 | `rate auto` | unpin, so automatic changes may move the level |
+| `rate cap HOST [--rate R]`, `rate uncap HOST` | cap a site's total dynamic requests, or remove the cap |
 | `agent enroll URL TOKEN`, `agent run`, `agent status` | report to the fleet dashboard |
 
 Global flags: `--dry-run --quiet --json --force --config PATH`. `rate`

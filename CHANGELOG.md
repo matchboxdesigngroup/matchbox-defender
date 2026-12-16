@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Site caps** (`rate cap HOST [--rate R]`, `rate uncap HOST`): limit a
+  site's total dynamic requests, so a flood spread over many clients gets a
+  fast 429 instead of queueing on PHP. Static files and logged-in WordPress
+  users are exempt. Rates come in tiers (5, 10, 20 default, 40, 80 r/s;
+  burst twice the rate) because nginx fixes a zone's rate. The new
+  `conf.d/matchbox-defender-sitecap.conf` keeps byte-identical zone lines
+  whatever is capped. `rate status` lists caps; `site_cap` / `site_uncap`
+  events; automatic changes share the rate circuit breaker. `setup` checks
+  the file's directory is included.
+
 - **Unique-404 caps**: a client that gets 404/410 for `clients.unique_404`
   (10) distinct paths within `clients.window` is blocked (rule
   `unique_404`, same mode and guards as the other client rules). A new
