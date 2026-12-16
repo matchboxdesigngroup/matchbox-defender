@@ -50,16 +50,20 @@ class ClientBlock:
 
     def reason(self):
         what = {"dynamic": "dynamic requests", "errors": "error responses",
-                "unique_404": "distinct 404 paths"}.get(self.rule, self.rule)
+                "unique_404": "distinct 404 paths", "denied": "requests denied by rule",
+                "limit_req": "requests over a rate limit"}.get(self.rule, self.rule)
         return "%d %s in %ds" % (self.count, what, self.window)
 
 
 class _Client:
-    __slots__ = ("dynamic", "errors", "missing", "last_seen", "hosts", "paths", "uas")
+    __slots__ = ("dynamic", "errors", "denied", "limited", "missing", "last_seen", "hosts",
+                 "paths", "uas")
 
     def __init__(self):
         self.dynamic = deque()
         self.errors = deque()
+        self.denied = deque()          # "access forbidden by rule" (error log)
+        self.limited = deque()         # "limiting requests" (error log)
         self.missing = OrderedDict()   # (host, path) -> last 404 ts, oldest first
         self.last_seen = 0.0
         self.hosts = []
@@ -219,14 +223,7 @@ class ClientDetector:
         if not (dynamic or error):
             self._sweep(ts)
             return []
-        c = self.clients.get(cidr)
-        if c is None:
-            c = self.clients[cidr] = _Client()
-            if len(self.clients) > self.max_clients:
-                self.clients.popitem(last=False)
-                self.evictions += 1
-        else:
-            self.clients.move_to_end(cidr)
+        c = self._client(cidr)
         c.last_seen = ts
         _note(c.hosts, rec.host)
         _note(c.paths, rec.path)
@@ -267,16 +264,60 @@ class ClientDetector:
         del self.clients[cidr]
         return [decision]
 
-    def _count(self, cidr, c, hits, ts, rule, threshold):
+    def feed_error(self, erec):
+        """Feed one ErrorRecord: requests refused by a `deny` rule, and
+        requests shed by limit_req, which never reach the access-log counters
+        (they end 403/429/503 or are not counted). Site cap zones are left
+        out: a capped site sheds every visitor's excess, not one client's."""
+        if erec is None or erec.client is None or erec.time is None:
+            return []
+        if erec.kind == "access_forbidden":
+            rule, threshold, window = ("denied", self.cfg.clients_deny_threshold,
+                                       self.cfg.clients_deny_window)
+        elif erec.kind == "limit_req" and not (erec.zone or "").startswith("sitecap"):
+            rule, threshold, window = ("limit_req", self.cfg.clients_limit_req_threshold,
+                                       self.cfg.clients_limit_req_window)
+        else:
+            return []
+        cidr = client_network(erec.client, self.cfg.ip_v6_prefix)
+        if cidr is None:
+            return []
+        ts = erec.time.timestamp()
+        net = ipaddress.ip_network(cidr)
+        if self._skipped(net) or self._covered(net, ts):
+            return []
+        self.records += 1
+        c = self._client(cidr)
+        c.last_seen = ts
+        _note(c.hosts, erec.server or erec.host)
+        _note(c.paths, erec.path)
+        events = self._count(cidr, c, c.denied if rule == "denied" else c.limited, ts, rule,
+                             threshold, window)
+        self._sweep(ts)
+        return events
+
+    def _client(self, cidr):
+        c = self.clients.get(cidr)
+        if c is None:
+            c = self.clients[cidr] = _Client()
+            if len(self.clients) > self.max_clients:
+                self.clients.popitem(last=False)
+                self.evictions += 1
+        else:
+            self.clients.move_to_end(cidr)
+        return c
+
+    def _count(self, cidr, c, hits, ts, rule, threshold, window=None):
+        window = window or self.cfg.clients_window
         hits.append(ts)
-        horizon = ts - self.cfg.clients_window
+        horizon = ts - window
         while hits and (hits[0] <= horizon or len(hits) > MAX_HITS_PER_COUNTER):
             hits.popleft()
         if len(hits) < threshold:
             return []
         if self.decide_after is not None and ts < self.decide_after:
             return []
-        decision = ClientBlock(cidr, rule, len(hits), self.cfg.clients_window, hits[0], ts,
+        decision = ClientBlock(cidr, rule, len(hits), window, hits[0], ts,
                                list(c.hosts), list(c.paths), list(c.uas))
         self.mark_blocked(cidr, ts + self.cfg.clients_duration)
         del self.clients[cidr]
@@ -288,7 +329,8 @@ class ClientDetector:
             return
         self._last_sweep = ts
         self.decided.purge(ts)
-        horizon = ts - self.cfg.clients_window
+        horizon = ts - max(self.cfg.clients_window, self.cfg.clients_deny_window,
+                           self.cfg.clients_limit_req_window)
         while self.clients:
             _, c = next(iter(self.clients.items()))
             if c.last_seen > horizon:

@@ -54,6 +54,12 @@ DEFAULTS = {
         "dynamic_threshold": "120",
         "error_threshold": "30",
         "unique_404": "10",
+        # From the error log: requests refused by a `deny` rule, and requests
+        # shed by limit_req (site cap zones excepted).
+        "deny_threshold": "20",
+        "deny_window": "120s",
+        "limit_req_threshold": "30",
+        "limit_req_window": "60s",
         "duration": "1h",
         "static": "css js mjs map png jpg jpeg gif svg webp avif ico bmp tif tiff "
                   "woff woff2 ttf otf eot mp4 webm mp3 ogg wav pdf txt xml",
@@ -144,6 +150,10 @@ class Config:
     clients_dynamic_threshold: int = 120
     clients_error_threshold: int = 30
     clients_unique_404: int = 10
+    clients_deny_threshold: int = 20
+    clients_deny_window: int = 120
+    clients_limit_req_threshold: int = 30
+    clients_limit_req_window: int = 60
     clients_duration: int = 3600
     clients_static: frozenset = frozenset()
     load_window: int = 60
@@ -235,6 +245,10 @@ class Config:
                 "dynamic_threshold": self.clients_dynamic_threshold,
                 "error_threshold": self.clients_error_threshold,
                 "unique_404": self.clients_unique_404,
+                "deny_threshold": self.clients_deny_threshold,
+                "deny_window": d(self.clients_deny_window),
+                "limit_req_threshold": self.clients_limit_req_threshold,
+                "limit_req_window": d(self.clients_limit_req_window),
                 "duration": d(self.clients_duration),
                 "static": " ".join(sorted(self.clients_static)),
             },
@@ -438,6 +452,12 @@ def parse_config(text, source="<config>"):
         clients_error_threshold=_int(errors, "clients.error_threshold",
                                      clients["error_threshold"], 2),
         clients_unique_404=_int(errors, "clients.unique_404", clients["unique_404"], 2),
+        clients_deny_threshold=_int(errors, "clients.deny_threshold", clients["deny_threshold"], 2),
+        clients_deny_window=_duration(errors, "clients.deny_window", clients["deny_window"]),
+        clients_limit_req_threshold=_int(errors, "clients.limit_req_threshold",
+                                         clients["limit_req_threshold"], 2),
+        clients_limit_req_window=_duration(errors, "clients.limit_req_window",
+                                           clients["limit_req_window"]),
         clients_duration=clients_duration,
         load_window=_duration(errors, "load.window", raw["load"]["window"]),
         load_unique_404=_int(errors, "load.unique_404", raw["load"]["unique_404"], 2),

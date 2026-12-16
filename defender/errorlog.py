@@ -25,12 +25,14 @@ CLASSES = (
     ("no_live_upstreams", "no live upstreams"),
     ("client_closed", "client prematurely closed"),
     ("limit_req", "limiting requests"),
+    ("access_forbidden", "access forbidden by rule"),
 )
+ZONE_RE = re.compile(r'\bby zone "([^"]+)"')
 
 
 class ErrorRecord:
     __slots__ = ("time", "level", "pid", "connection", "message", "kind", "client",
-                 "server", "host", "method", "path", "upstream")
+                 "server", "host", "method", "path", "upstream", "zone")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -95,7 +97,8 @@ class ErrorLogParser:
             connection=int(m.group("connection")) if m.group("connection") else None,
             message=message, kind=classify(message), client=fields.get("client"),
             server=fields.get("server") or None, host=normalise_host(fields.get("host")),
-            method=method, path=normalise_path(target), upstream=fields.get("upstream"))
+            method=method, path=normalise_path(target), upstream=fields.get("upstream"),
+            zone=(ZONE_RE.search(message) or [None, None])[1])
 
 
 def entries(lines):

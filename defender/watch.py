@@ -244,9 +244,19 @@ class Watcher:
         if self.cfg.load_mode != "off":
             self.lctl.feed(rec)
 
+    def wants_error_logs(self):
+        return self.cfg.load_mode != "off" or self.cfg.clients_mode != "off"
+
     def feed_error_line(self, line):
-        if self.cfg.load_mode != "off" and HEAD_RE.match(line):
-            self.lctl.feed_error(self.eparser.parse(line))
+        if not HEAD_RE.match(line):
+            return
+        erec = self.eparser.parse(line)
+        if erec is None:
+            return
+        if self.cfg.load_mode != "off":
+            self.lctl.feed_error(erec)
+        if self.cfg.clients_mode != "off":
+            self.handle(self.cdet.feed_error(erec))
 
     def run_backfill(self, now):
         if self.backfill <= 0:
@@ -277,8 +287,9 @@ class Watcher:
 
     def follow_error_logs(self):
         """Error logs are followed from their end: only new upstream timeouts
-        matter to the load controller."""
-        if self.cfg.load_mode == "off":
+        (the load controller) and deny / limit_req lines (the client
+        detector) matter."""
+        if not self.wants_error_logs():
             return
         current = set(self.cfg.error_logs())
         for path in sorted(current - set(self.err_files)):
@@ -649,12 +660,13 @@ class Watcher:
         if cfg.load_mode != old_mode:
             if cfg.load_mode == "off":
                 self.stand_down()
-                for f in self.err_files.values():
-                    f.close()
-                self.err_files = {}
             elif old_mode == "observe":
                 # Stages reached in observe mode were never applied: start over.
                 self.lctl.reset()
+        if not self.wants_error_logs():
+            for f in self.err_files.values():
+                f.close()
+            self.err_files = {}
         self.refresh_sites()
         self.follow_error_logs()
         self.refresh_load_names()
