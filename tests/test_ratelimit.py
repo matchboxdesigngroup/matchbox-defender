@@ -416,9 +416,12 @@ class TestChangePath(Base):
         self.slept.reset_mock()
         rl.apply_level("strict", cfg=cfg, out=Out(quiet=True))
         self.assertTrue(self.slept.called)
-        self.slept.reset_mock()
-        rl.apply_level("lockdown", cfg=cfg, out=Out(quiet=True), force=True)
-        self.assertFalse(self.slept.called)
+        # time.sleep is patched process-wide, so a thread left running by
+        # another test can call it; check the reload-window wait itself.
+        with mock.patch.object(apply, "wait_for_reload_window",
+                               wraps=apply.wait_for_reload_window) as waited:
+            rl.apply_level("lockdown", cfg=cfg, out=Out(quiet=True), force=True)
+        waited.assert_not_called()
 
 
 class TestReloadRefusal(Base):

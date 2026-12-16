@@ -46,6 +46,15 @@ duration = 1h
 ; any number of clients, logs a site_pressure event. It blocks nothing yet.
 window = 60s
 unique_404 = 50
+; the load controller: while 499s, 5xx and upstream timeouts on one site stay
+; at or over `trigger` per minute for `sustain`, cap the site, then raise the
+; rate level one step (no higher than max_auto_level). Step back down after
+; `calm` under half the trigger: the level first, the cap last.
+mode = observe            ; off | observe ("would" log lines and events) | enforce
+trigger = 20
+sustain = 60s
+calm = 15m
+max_auto_level = strict   ; relaxed | normal | strict (lockdown stays manual)
 
 [escalation]
 ; an automatic block that re-triggers within repeat_window of the last one

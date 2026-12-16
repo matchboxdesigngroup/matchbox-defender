@@ -62,6 +62,13 @@ DEFAULTS = {
         # Site-level pressure signals, for the load controller.
         "window": "60s",
         "unique_404": "50",       # distinct 404/410 paths on one site
+        # The load controller: caps a site and raises the rate level while
+        # the site keeps failing, and steps back once it is calm.
+        "mode": "observe",
+        "trigger": "20",          # 499/5xx/upstream timeouts per minute
+        "sustain": "60s",
+        "calm": "15m",
+        "max_auto_level": "strict",
     },
     "escalation": {
         # An automatic block re-triggered within repeat_window of the last one
@@ -134,6 +141,11 @@ class Config:
     clients_static: frozenset = frozenset()
     load_window: int = 60
     load_unique_404: int = 50
+    load_mode: str = "observe"
+    load_trigger: int = 20
+    load_sustain: int = 60
+    load_calm: int = 900
+    load_max_auto_level: str = "strict"
     escalation_repeat_window: int = 604800
     escalation_repeat_factor: int = 4
     escalation_max_duration: int = 604800
@@ -151,6 +163,11 @@ class Config:
     def access_logs(self):
         """Access log files on disk matching the configured globs, sorted."""
         return sorted({p for g in self.access for p in glob.glob(g)
+                       if not p.endswith((".1", ".gz")) and os.path.isfile(p)})
+
+    def error_logs(self):
+        """Error log files on disk matching the configured globs, sorted."""
+        return sorted({p for g in self.error for p in glob.glob(g)
                        if not p.endswith((".1", ".gz")) and os.path.isfile(p)})
 
     def as_ini_dict(self):
@@ -190,6 +207,9 @@ class Config:
             },
             "load": {
                 "window": d(self.load_window), "unique_404": self.load_unique_404,
+                "mode": self.load_mode, "trigger": self.load_trigger,
+                "sustain": d(self.load_sustain), "calm": d(self.load_calm),
+                "max_auto_level": self.load_max_auto_level,
             },
             "escalation": {
                 "repeat_window": d(self.escalation_repeat_window),
@@ -310,6 +330,14 @@ def parse_config(text, source="<config>"):
                       % ("/".join(COUNT_499_MODES), det["count_499"]))
 
     clients = raw["clients"]
+    load = raw["load"]
+    load_mode = load["mode"].lower()
+    if load_mode not in CLIENT_MODES:
+        errors.append("load.mode: must be one of %s, got %r" % ("/".join(CLIENT_MODES), load["mode"]))
+    load_max_auto_level = load["max_auto_level"].lower()
+    if load_max_auto_level not in ("relaxed", "normal", "strict"):
+        errors.append("load.max_auto_level: must be relaxed, normal or strict (lockdown stays "
+                      "manual), got %r" % load["max_auto_level"])
     clients_mode = clients["mode"].lower()
     if clients_mode not in CLIENT_MODES:
         errors.append("clients.mode: must be one of %s, got %r"
@@ -370,6 +398,11 @@ def parse_config(text, source="<config>"):
         clients_duration=clients_duration,
         load_window=_duration(errors, "load.window", raw["load"]["window"]),
         load_unique_404=_int(errors, "load.unique_404", raw["load"]["unique_404"], 2),
+        load_mode=load_mode,
+        load_trigger=_int(errors, "load.trigger", load["trigger"], 2),
+        load_sustain=_duration(errors, "load.sustain", load["sustain"]),
+        load_calm=_duration(errors, "load.calm", load["calm"]),
+        load_max_auto_level=load_max_auto_level,
         clients_static=clients_static,
         escalation_repeat_window=_duration(errors, "escalation.repeat_window",
                                            raw["escalation"]["repeat_window"]),

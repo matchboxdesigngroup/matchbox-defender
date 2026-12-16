@@ -92,6 +92,11 @@ duration = 1h
 [load]
 window = 60s
 unique_404 = 50           ; distinct 404 paths on one site: a site_pressure event
+mode = observe            ; the load controller: off | observe | enforce
+trigger = 20              ; 499/5xx/upstream timeouts per minute on one site...
+sustain = 60s             ; ...for this long: cap the site, then raise the level
+calm = 15m                ; under half the trigger this long: step back down
+max_auto_level = strict   ; lockdown stays manual
 
 [escalation]
 repeat_window = 7d        ; a repeat block within this of the last one ending...
@@ -204,6 +209,29 @@ reload `rate` also looks for an `[emerg]` in nginx's main error log. If it
 finds one, or the reload exits non-zero, it restores the previous file and
 fails, rather than leaving a file on disk that nginx is not running. `off` keeps the zone declared, so clients' state
 survives a trip through `off`.
+
+### Load controller
+
+`watch` also watches each site's health: 499s (clients giving up) and 5xx in
+the access log, upstream timeouts in the error log (`logs.error`), and
+`site_pressure` signals. It measures them as a per-minute rate over the last
+15 seconds. When a site stays at or over `load.trigger` for `load.sustain`,
+the controller caps it (`rate cap`, 20r/s). If it is still over after
+another `sustain`, it raises the server's rate level one step, never past
+`load.max_auto_level` and never over a level a person set (`rate auto`
+hands it back). When the site stays under half the trigger for `load.calm`
+it steps back: the rate level first, after another `calm` the cap. It only
+removes caps it added, and only lowers the level if it is still the one it
+set. Only a host that is a running server block's name counts (aliases count
+toward their block's first name), and while error logs are followed 504s are
+not counted twice. What it changed is kept in `load-state.json`, so a
+restart still steps it back; setting `load.mode = off` and reloading undoes
+it at once.
+
+Each step goes through `rate cap` or `rate set` with source `load`, so it
+writes their events, shares the `rate.max_auto_changes_per_hour` breaker,
+and with `load.mode = observe` (the default) or `watch --observe` only logs
+what it would do. Set `load.mode = enforce` to let it act.
 
 ### Site caps
 
