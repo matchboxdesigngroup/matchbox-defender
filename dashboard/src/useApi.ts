@@ -15,9 +15,17 @@ export function useApi<T>(path: string): Loaded<T> {
   const [isLoading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const latest = useRef(0);
+  const shownPath = useRef(path);
 
   useEffect(() => {
     const id = ++latest.current;
+    if (shownPath.current !== path) {
+      // A new record: drop the old one now, so it is never shown (or acted
+      // on) under the new URL. reload() of the same path keeps it meanwhile.
+      shownPath.current = path;
+      setData(null);
+      setError(null);
+    }
     setLoading(true);
     api
       .get<T>(path)
@@ -28,6 +36,7 @@ export function useApi<T>(path: string): Loaded<T> {
       })
       .catch(e => {
         if (id !== latest.current) return;
+        setData(null);
         setError(e instanceof ApiError ? e : new ApiError(0, String(e)));
       })
       .finally(() => {

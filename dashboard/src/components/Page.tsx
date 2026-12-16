@@ -36,7 +36,7 @@ export function Page({title, actions, children, isLoading, error, hasData = true
           <Spinner size="lg" />
         </Center>
       ) : (
-        hasData && children
+        hasData && !error && children
       )}
     </VStack>
   );

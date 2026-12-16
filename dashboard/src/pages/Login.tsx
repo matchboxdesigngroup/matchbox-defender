@@ -1,4 +1,4 @@
-import {useState, type FormEvent} from 'react';
+import {useEffect, useState, type FormEvent} from 'react';
 import {Navigate, useSearchParams} from 'react-router';
 import {Center} from '@astryxdesign/core/Center';
 import {VStack} from '@astryxdesign/core/VStack';
@@ -19,7 +19,17 @@ export function safeNext(next: string | null) {
 /** /login once signed in: go where the sign-in form was sending you. */
 export function AfterLogin() {
   const [params] = useSearchParams();
-  return <Navigate to={safeNext(params.get('next'))} replace />;
+  const next = safeNext(params.get('next'));
+  const isServerUrl = isExport(next);
+  useEffect(() => {
+    if (isServerUrl) window.location.replace(next);
+  }, [isServerUrl, next]);
+  return isServerUrl ? null : <Navigate to={next} replace />;
+}
+
+/** CSV/NDJSON exports are served by the server, not routed by the app. */
+function isExport(path: string) {
+  return /^\/events\.(csv|ndjson)(\?|$)/.test(path);
 }
 
 export function LoginPage({onSignedIn}: {onSignedIn: (s: Session) => void}) {

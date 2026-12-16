@@ -1,3 +1,4 @@
+import {useToast} from '@astryxdesign/core/Toast';
 import type {ReactNode} from 'react';
 import {useLocation} from 'react-router';
 import {AppShell} from '@astryxdesign/core/AppShell';
@@ -26,6 +27,7 @@ function isActive(current: string, path: string) {
 
 export function Shell({children}: {children: ReactNode}) {
   const {session, signOut} = useSession();
+  const showToast = useToast();
   const {pathname} = useLocation();
   return (
     <AppShell
@@ -42,7 +44,9 @@ export function Shell({children}: {children: ReactNode}) {
           endContent={
             <HStack gap={2} align="center">
               <Text color="secondary">{session?.username}</Text>
-              <Button label="Sign out" variant="ghost" size="sm" onClick={() => void signOut()} />
+              <Button label="Sign out" variant="ghost" size="sm" onClick={() =>
+                  signOut().catch(() => showToast({body: 'Could not sign out. Try again.', type: 'error'}))
+                } />
             </HStack>
           }
         />

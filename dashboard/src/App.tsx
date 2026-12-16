@@ -2,7 +2,7 @@ import {useCallback, useEffect, useMemo, useState} from 'react';
 import {Navigate, Route, Routes, useLocation, useNavigate} from 'react-router';
 import {Center} from '@astryxdesign/core/Center';
 import {Spinner} from '@astryxdesign/core/Spinner';
-import {api, setCsrf, setUnauthorizedHandler} from './api';
+import {api, ApiError, setCsrf, setUnauthorizedHandler} from './api';
 import {SessionContext, type Session} from './session';
 import {Shell} from './components/Shell';
 import {AfterLogin, LoginPage} from './pages/Login';
@@ -40,13 +40,16 @@ export function App() {
       .catch(() => accept(null));
   }, [accept]);
 
+  // Throws (and stays signed in) if the server did not end the session, so
+  // the screen never says signed out while the cookie still works.
   const signOut = useCallback(async () => {
     try {
       await api.post('/logout');
-    } finally {
-      accept(null);
-      navigate('/login');
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) throw e;
     }
+    accept(null);
+    navigate('/login');
   }, [accept, navigate]);
 
   const ctx = useMemo(() => ({session, signOut}), [session, signOut]);

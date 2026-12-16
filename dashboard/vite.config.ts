@@ -4,9 +4,9 @@ import react from '@vitejs/plugin-react';
 // The Python server serves the built app from defender_server/static/app/
 // at /static/app/, and answers every page URL (/, /agents/3, ...) with its
 // index.html. `npm run dev` proxies the API to a local dashboard on :8640.
-export default defineConfig({
+export default defineConfig(({command}) => ({
   plugins: [react()],
-  base: '/static/app/',
+  base: command === 'build' ? '/static/app/' : '/',
   build: {
     outDir: '../defender_server/static/app',
     emptyOutDir: true,
@@ -21,4 +21,4 @@ export default defineConfig({
       '/events.ndjson': 'http://127.0.0.1:8640',
     },
   },
-});
+}));

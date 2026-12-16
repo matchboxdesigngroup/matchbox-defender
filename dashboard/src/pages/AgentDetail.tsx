@@ -177,16 +177,17 @@ function ActionsSection({a, act}: {a: AgentDetail; act: Act}) {
       <Card>
         <VStack gap={3}>
           <HStack gap={3} align="end" wrap="wrap">
-            {a.site_names.length ? (
-              <Selector label="Site" value={host || undefined} onChange={v => setHost(v ?? '')} options={a.site_names} hasSearch width={240} />
-            ) : (
-              <TextInput label="Site" value={host} onChange={setHost} placeholder="example.com" width={240} />
-            )}
+            <TextInput label="Site" value={host} onChange={setHost} placeholder={a.site_names[0] ?? 'example.com'} width={240} />
             <TextInput label="Path" value={path} onChange={setPath} placeholder="/wp-content/old.php" width={300} />
             <Selector label="Block for" value={ttl || 'default'} onChange={v => setTtl(!v || v === 'default' ? '' : v)} options={ttlOptions} width={220} />
             <TextInput label="Reason" value={reason} onChange={v => setReason(v.slice(0, 200))} isOptional width={220} />
             <Button label="Block path" variant="primary" isLoading={isBusy} isDisabled={!host || !path} onClick={() => void block()} />
           </HStack>
+          {a.site_names.length > 0 && (
+            <Text type="supporting" color="secondary">
+              Sites this server reports: {a.site_names.join(', ')}
+            </Text>
+          )}
           <Text type="supporting" color="secondary">
             Commands go to the agent at its next sync (every 15 seconds) and run as matchbox-defender with --source dashboard.
           </Text>
@@ -212,8 +213,8 @@ function ActionsSection({a, act}: {a: AgentDetail; act: Act}) {
 }
 
 function BlocksTable({a, act}: {a: AgentDetail; act: Act}) {
-  const [pin, setPin] = useState<Record<number, boolean>>({});
-  const rows = a.blocks.map((b, i) => ({...b, key: i}));
+  const [pin, setPin] = useState<Record<string, boolean>>({});
+  const rows = a.blocks.map((b, i) => ({...b, key: i, id: JSON.stringify([b.host, b.path])}));
   const canUnblock = (b: Block) => !a.revoked && b.host !== null && b.path !== null;
   return (
     <Table
@@ -243,14 +244,15 @@ function BlocksTable({a, act}: {a: AgentDetail; act: Act}) {
                         label="Unblock"
                         size="sm"
                         clickAction={async () => {
-                          await act('/commands/unblock', {host: b.host, path: b.path, pin: !!pin[b.key]}, `Unblock queued for ${b.path}.`);
+                          const ok = await act('/commands/unblock', {host: b.host, path: b.path, pin: !!pin[b.id]}, `Unblock queued for ${b.path}.`);
+                          if (ok) setPin(p => ({...p, [b.id]: false}));
                         }}
                       />
                       <CheckboxInput
                         label="pin"
                         size="sm"
-                        value={!!pin[b.key]}
-                        onChange={v => setPin(p => ({...p, [b.key]: v}))}
+                        value={!!pin[b.id]}
+                        onChange={v => setPin(p => ({...p, [b.id]: v}))}
                       />
                     </HStack>
                   ) : null,
