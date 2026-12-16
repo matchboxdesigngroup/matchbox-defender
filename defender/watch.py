@@ -17,6 +17,7 @@ from defender import apply, events, nginxgen
 from defender.accesslog import AccessLogParser, open_log
 from defender.common import EXIT_OK, Out, ToolError, display, env_path, iso, parse_duration, utcnow
 from defender.config import build_site_map, load_config
+from defender.clients import ClientBlock, ClientDetector
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
 from defender.manual import heartbeat_path
 
@@ -161,6 +162,7 @@ class Watcher:
         self.cfg = load_config(args)
         self.parser = AccessLogParser(self.cfg.format, self.cfg.ignore_query)
         self.det = Detector(self.cfg)
+        self.cdet = ClientDetector(self.cfg)
         self.files = {}
         self.site_map = None
         self.pending = []           # BlockDecisions waiting for the next apply
@@ -198,6 +200,29 @@ class Watcher:
             self.det.sync_from_state(apply.load_state())
         except ToolError as exc:
             log("error", "cannot read state", reason=exc.message)
+        if self.cfg.clients_mode != "off":
+            self.sync_client_state()
+
+    def sync_client_state(self):
+        """IP blocks already in place (their clients are not counted) and the
+        rate whitelist (never counted)."""
+        from defender import ipblock, ratelimit
+        from defender.common import parse_iso
+        try:
+            entries = ipblock.load_state()["entries"]
+            blocked = {}
+            for cidr, meta in entries.items():
+                exp = parse_iso((meta or {}).get("expires"))
+                blocked[cidr] = exp.timestamp() if exp else None
+            self.cdet.set_blocked(blocked)
+            self.cdet.set_exempt(ratelimit.load_state().get("whitelist") or [])
+        except (ToolError, OSError, ValueError) as exc:
+            log("error", "cannot read IP or rate state", reason=getattr(exc, "message", exc))
+
+    def feed(self, rec):
+        self.handle(self.det.feed(rec))
+        if self.cfg.clients_mode != "off":
+            self.handle(self.cdet.feed(rec))
 
     def run_backfill(self, now):
         if self.backfill <= 0:
@@ -213,11 +238,13 @@ class Watcher:
             end = self.files[path].fh.tell() if path in self.files and self.files[path].fh else None
             streams.append(backfill_records(path, self.parser, host, cutoff, end))
         self.det.decide_after = now - self.cfg.window
+        self.cdet.decide_after = now - self.cfg.clients_window
         n = 0
         for _ts, _id, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):
-            self.handle(self.det.feed(rec))
+            self.feed(rec)
             n += 1
         self.det.decide_after = None
+        self.cdet.decide_after = None
         return n
 
     def follow_new_files(self, startup=False):
@@ -237,6 +264,9 @@ class Watcher:
 
     def handle(self, evts):
         for e in evts:
+            if isinstance(e, ClientBlock):
+                self.block_client(e)
+                continue
             if isinstance(e, BlockDecision):
                 self.pending.append(e)
                 log("info", "would block" if self.observe else "decided to block",
@@ -261,6 +291,26 @@ class Watcher:
             if isinstance(e, BlockDecision) and self.breaker_open:
                 self.breaker_open = False
                 log("info", "circuit breaker cleared")
+
+    def block_client(self, d):
+        """Hand a ClientBlock to the IP blocklist, which applies its own guards,
+        circuit breaker and observe mode and writes the ip_block event."""
+        from defender import ipblock
+        observe = self.observe or self.cfg.clients_mode == "observe"
+        reason = "clients %s: %s on %s" % (d.rule, d.reason(), ",".join(d.hosts) or "?")
+        result = ipblock.block(d.client, ttl=self.cfg.clients_duration, reason=reason,
+                               source="auto", cfg=self.cfg, out=Out(quiet=True),
+                               observe=observe)
+        status = result.get("status")
+        if status == "failed":
+            # Try again after a window rather than wait out the whole duration.
+            self.cdet.mark_blocked(d.client, d.triggered_at + self.cfg.clients_window)
+        log("info" if status in ("blocked", "observe", "covered") else "warn",
+            "would block client" if observe else "client %s" % status,
+            client=d.client, rule=d.rule, count=d.count, hosts=",".join(d.hosts) or None,
+            reason="; ".join(result.get("reasons") or []) or result.get("error"))
+        if status == "blocked":
+            self.sync_client_state()
 
     def lookup_successes(self, decisions):
         """Before blocking a path the detector has no success memory for (after
@@ -375,6 +425,7 @@ class Watcher:
         self.parser = AccessLogParser(cfg.format, cfg.ignore_query)
         self.det.cfg = cfg
         self.det.statuses = frozenset(cfg.statuses)
+        self.cdet.reconfigure(cfg)
         self.refresh_sites()
         events.emit("config_reloaded", source="manual", observe=self.observe)
         log("info", "config reloaded")
@@ -411,7 +462,7 @@ class Watcher:
                 for line in f.poll():
                     rec = self.parser.parse(line, host)
                     if rec is not None:
-                        self.handle(self.det.feed(rec))
+                        self.feed(rec)
             self.flush_pending(now)
             if now - last_glob >= 2:
                 last_glob = now

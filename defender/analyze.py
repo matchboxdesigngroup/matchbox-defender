@@ -15,6 +15,7 @@ from defender import apply, nginxgen
 from defender.accesslog import AccessLogParser, open_log
 from defender.common import EXIT_OK, EXIT_USAGE, ToolError, iso, utcnow
 from defender.config import DEFAULTS, build_site_map, config_path, parse_config
+from defender.clients import ClientBlock, ClientDetector
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
 from defender.errorlog import ErrorLogParser, entries
 from defender.sites import from_filenames
@@ -23,7 +24,8 @@ from defender.sites import from_filenames
 SHORTCUTS = {"threshold": "detect", "window": "detect", "min_clients": "detect",
              "statuses": "detect", "count_499": "detect", "duration": "block",
              "recent_success_window": "guards", "state_change_after": "guards",
-             "max_new_per_minute": "block", "max_paths": "block", "format": "logs"}
+             "max_new_per_minute": "block", "max_paths": "block", "format": "logs",
+             "dynamic_threshold": "clients", "error_threshold": "clients"}
 
 
 def add_arguments(p):
@@ -126,6 +128,7 @@ def replay(cfg, files, site_of, since=None, until=None, host_filter=None):
         parsers.append(parser)
         streams.append(_stream(path, parser, host))
     det = Detector(cfg)
+    cdet = ClientDetector(cfg) if cfg.clients_mode != "off" else None
     events, top = [], collections.Counter()
     first_tz = None
     for ts, _pid, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):
@@ -137,6 +140,8 @@ def replay(cfg, files, site_of, since=None, until=None, host_filter=None):
         if rec.host and rec.path and rec.status in cfg.statuses:
             top[(rec.host, rec.path)] += 1
         events.extend(det.feed(rec))
+        if cdet is not None:
+            events.extend(cdet.feed(rec))
     stats = {"records": det.records, "skipped": sum(p.skipped for p in parsers),
              "unattributed_files": unattributed, "evictions": det.evictions,
              "top_4xx": top, "tz": first_tz}
@@ -191,6 +196,7 @@ def cmd_analyze(args, out):
     decisions = [e for e in events if isinstance(e, BlockDecision)]
     suppressed = [e for e in events if isinstance(e, Suppressed)]
     changed = [e for e in events if isinstance(e, StateChanged)]
+    client_blocks = [e for e in events if isinstance(e, ClientBlock)]
     if out.json_mode:
         for d in decisions:
             out.emit_line({"type": "block", "at": when(d.triggered_at), "first_seen": when(d.first_seen),
@@ -202,6 +208,11 @@ def cmd_analyze(args, out):
         for c in changed:
             out.emit_line({"type": "state_changed", "at": when(c.at), "host": c.host, "path": c.path,
                            "last_success": when(c.last_success), "run_length": c.run_length})
+        for c in client_blocks:
+            out.emit_line({"type": "client_block", "at": when(c.triggered_at),
+                           "first_seen": when(c.first_seen), "client": c.client, "rule": c.rule,
+                           "count": c.count, "window": c.window, "hosts": c.hosts,
+                           "paths": c.sample_paths, "user_agents": c.sample_user_agents})
         for (h, p), n in stats["top_4xx"].most_common(args.top):
             out.emit_line({"type": "top_4xx", "host": h, "path": p, "count": n})
         for (h, p, kind), n in per_path.most_common(args.top):
@@ -210,6 +221,7 @@ def cmd_analyze(args, out):
             out.emit_line({"type": "upstream_minute", "minute": minute, "count": n})
         out.emit_line({"type": "summary", "records": stats["records"], "skipped": stats["skipped"],
                        "blocks": len(decisions), "suppressed": len(suppressed),
+                       "client_blocks": len(client_blocks),
                        "unattributed_files": stats["unattributed_files"]})
     else:
         out.say("Replayed %d records from %d file%s (%d unparsed lines)." % (
@@ -221,6 +233,14 @@ def cmd_analyze(args, out):
             out.say("  %s  %s%s  hits=%d clients=%d  ua=%s" % (
                 when(d.triggered_at), d.host, d.path, d.hits, d.clients,
                 " | ".join(d.sample_user_agents) or "-"))
+        if cfg.clients_mode != "off":
+            out.say("\nWould block %d client%s (clients.mode=%s, guards not checked):" % (
+                len(client_blocks), "" if len(client_blocks) == 1 else "s", cfg.clients_mode))
+            for c in client_blocks:
+                out.say("  %s  %s  %s  %s  hosts=%s  e.g. %s  ua=%s" % (
+                    when(c.triggered_at), c.client, c.rule, c.reason(),
+                    ",".join(c.hosts) or "-", " ".join(c.sample_paths) or "-",
+                    " | ".join(c.sample_user_agents) or "-"))
         if suppressed:
             out.say("\nNear misses (suppressed):")
             for s in suppressed:
