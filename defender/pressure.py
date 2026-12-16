@@ -5,13 +5,15 @@ neither the per-path detector (no path is hit twice) nor the per-client one
 (no client sends many). It still shows as many distinct 404 paths on one site.
 
 SiteDetector counts distinct (path) 404/410s per site within `load.window` and
-emits a SitePressure signal with reason `unique_404` past `load.unique_404`.
+emits a SitePressure signal (static files and exempt clients do not count) with reason `unique_404` past `load.unique_404`.
 watch writes it to the event log as `site_pressure`; the load controller
 (#42) acts on it. Pure and I/O-free, like the other detectors.
 """
 
 from collections import OrderedDict
 from dataclasses import dataclass
+
+from defender.clients import is_static
 
 DEFAULT_MAX_SITES = 10_000
 
@@ -27,8 +29,9 @@ class SitePressure:
 
 
 class SiteDetector:
-    def __init__(self, cfg, max_sites=DEFAULT_MAX_SITES):
+    def __init__(self, cfg, max_sites=DEFAULT_MAX_SITES, is_exempt=None):
         self.cfg = cfg
+        self.is_exempt = is_exempt or (lambda client: False)
         self.max_sites = max_sites
         self.sites = OrderedDict()     # host -> OrderedDict(path -> last ts), LRU
         self.raised = {}               # host -> ts of the last signal
@@ -42,12 +45,15 @@ class SiteDetector:
             return []
         if rec.status not in self.cfg.statuses or self.cfg.is_never_block(rec.host, rec.path):
             return []
+        if is_static(rec.path, self.cfg.clients_static) or self.is_exempt(rec.client):
+            return []
         ts = rec.time.timestamp()
         seen = self.sites.get(rec.host)
         if seen is None:
             seen = self.sites[rec.host] = OrderedDict()
             if len(self.sites) > self.max_sites:
-                self.sites.popitem(last=False)
+                gone, _ = self.sites.popitem(last=False)
+                self.raised.pop(gone, None)   # raised never outgrows sites
         else:
             self.sites.move_to_end(rec.host)
         seen[rec.path] = ts

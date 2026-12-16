@@ -69,6 +69,11 @@ class TestPerClient(unittest.TestCase):
         recs = [rec(i, "/p%d" % (i // 2), host="s%d.example" % (i % 2)) for i in range(10)]
         self.assertEqual(len(run(ClientDetector(cfg()), recs)), 1)
 
+    def test_missing_static_files_do_not_count(self):
+        # a page with a dozen broken images is one visitor, not a scanner
+        recs = [rec(i, "/wp-content/uploads/img%d.jpg" % i) for i in range(15)]
+        self.assertEqual(run(ClientDetector(cfg()), recs), [])
+
     def test_memory_per_client_is_bounded(self):
         det = ClientDetector(cfg(clients_unique_404=50, clients_error_threshold=10**6,
                                    clients_dynamic_threshold=10**6))
@@ -81,6 +86,25 @@ class TestPerClient(unittest.TestCase):
 
 
 class TestPerSite(unittest.TestCase):
+    def test_static_files_and_exempt_clients_do_not_count(self):
+        rng = random.Random(7)
+        static = [rec(i * 0.1, "/img/%d.png" % i, client="198.51.100.%d" % (i % 200)) for i in range(100)]
+        self.assertEqual(run(SiteDetector(cfg()), static), [])
+        cdet = ClientDetector(cfg())
+        cdet.set_exempt(["192.0.2.10"])
+        monitor = [rec(i * 0.1, rand_path(rng), client="192.0.2.10") for i in range(100)]
+        self.assertEqual(run(SiteDetector(cfg(), is_exempt=cdet.is_exempt), monitor), [])
+        local = [rec(i * 0.1, rand_path(rng), client="127.0.0.1") for i in range(100)]
+        self.assertEqual(run(SiteDetector(cfg(), is_exempt=cdet.is_exempt), local), [])
+
+    def test_raised_is_bounded_by_sites(self):
+        det = SiteDetector(cfg(load_unique_404=2), max_sites=5)
+        rng = random.Random(9)
+        for h in range(50):
+            run(det, [rec(h, rand_path(rng), host="h%d.example" % h) for _ in range(2)])
+        self.assertLessEqual(len(det.sites), 5)
+        self.assertLessEqual(len(det.raised), 5)
+
     def test_distributed_random_path_flood_raises_pressure_in_first_window(self):
         rng = random.Random(300)
         recs = [rec(i * 0.1, rand_path(rng), client="198.51.%d.%d" % (i // 250, i % 250))

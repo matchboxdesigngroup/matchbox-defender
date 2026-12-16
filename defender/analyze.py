@@ -129,8 +129,9 @@ def replay(cfg, files, site_of, since=None, until=None, host_filter=None):
         parsers.append(parser)
         streams.append(_stream(path, parser, host))
     det = Detector(cfg)
-    cdet = ClientDetector(cfg) if cfg.clients_mode != "off" else None
-    sdet = SiteDetector(cfg)
+    exempt = ClientDetector(cfg)
+    cdet = exempt if cfg.clients_mode != "off" else None
+    sdet = SiteDetector(cfg, is_exempt=exempt.is_exempt)
     events, top = [], collections.Counter()
     first_tz = None
     for ts, _pid, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):

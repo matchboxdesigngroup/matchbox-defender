@@ -191,6 +191,12 @@ class ClientDetector:
         return any(net.version == n.version and net.subnet_of(n)
                    for n in self._never + self.exempt)
 
+    def is_exempt(self, client):
+        """True for an address the client rules never count: ip.never_block
+        and the rate whitelist. The site detector shares this."""
+        cidr = client_network(client, self.cfg.ip_v6_prefix) if client else None
+        return cidr is not None and self._skipped(ipaddress.ip_network(cidr))
+
     # ------------------------------------------------------------ feeding
 
     def feed(self, rec):
@@ -229,8 +235,8 @@ class ClientDetector:
         if error and not events:
             events += self._count(cidr, c, c.errors, ts, "errors",
                                   self.cfg.clients_error_threshold)
-        if not events and rec.status in self.cfg.statuses and rec.host and rec.path \
-                and not self.cfg.is_never_block(rec.host, rec.path):
+        if not events and dynamic and rec.status in self.cfg.statuses and rec.host \
+                and rec.path and not self.cfg.is_never_block(rec.host, rec.path):
             events += self._unique(cidr, c, (rec.host, rec.path), ts)
         self._sweep(ts)
         return events

@@ -164,7 +164,7 @@ class Watcher:
         self.parser = AccessLogParser(self.cfg.format, self.cfg.ignore_query)
         self.det = Detector(self.cfg)
         self.cdet = ClientDetector(self.cfg)
-        self.sdet = SiteDetector(self.cfg)
+        self.sdet = SiteDetector(self.cfg, is_exempt=self.cdet.is_exempt)
         self.files = {}
         self.site_map = None
         self.pending = []           # BlockDecisions waiting for the next apply

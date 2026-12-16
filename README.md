@@ -146,9 +146,11 @@ With `host_from = nginx`, each log is mapped to its site's first
   `clients.duration` has passed.
 - A client that gets 404 or 410 for `clients.unique_404` (10) distinct
   paths in `clients.window` is blocked like any other client rule, so a
-  scanner trying random URLs is caught before the error rule. Across a
+  scanner trying random URLs is caught before the error rule. Missing
+  static files never count, so a page with broken images is safe. Across a
   whole site, `load.unique_404` (50) distinct 404 paths in `load.window`
-  from any mix of clients logs a `site_pressure` event (at most one per
+  from any mix of clients (not static files, `ip.never_block` or the rate
+  whitelist) logs a `site_pressure` event (at most one per
   site per window). It blocks nothing yet; it is the signal later load
   shedding will act on.
 - In each server block the IP blocklist's include comes first and defender's
