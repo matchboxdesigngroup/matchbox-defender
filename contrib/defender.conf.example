@@ -56,6 +56,17 @@ sustain = 60s
 calm = 15m
 max_auto_level = strict   ; relaxed | normal | strict (lockdown stays manual)
 
+[signatures]
+; block a client that sends `threshold` WordPress probes within `window`:
+; login (POST wp-login/xmlrpc) 10/30s, fingerprint (readme.txt) 3/2m,
+; user_enum 10/30s, foreign_stack (.aspx, /administrator/ ...) 6/2m,
+; admin_ajax 30/1m. NAME = off disables one; custom ones add NAME.pattern.
+mode = observe            ; off | observe | enforce
+duration = 1h
+site_factor = 5           ; threshold x this from any clients -> site_pressure
+; envfile = 2/5m
+; envfile.pattern = /\.env(?:$|[?#])
+
 [escalation]
 ; an automatic block that re-triggers within repeat_window of the last one
 ; ending lasts repeat_factor times longer, up to max_duration: a path goes 6h,

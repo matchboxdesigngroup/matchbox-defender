@@ -43,6 +43,9 @@ class ClientBlock:
     hosts: list = field(default_factory=list)
     sample_paths: list = field(default_factory=list)
     sample_user_agents: list = field(default_factory=list)
+    source: str = "auto"
+    duration: int = None      # None: clients.duration
+    mode: str = None          # None: clients.mode
     kind: str = "client_block"
 
     def reason(self):
