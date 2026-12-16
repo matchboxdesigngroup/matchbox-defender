@@ -76,54 +76,54 @@ class TestPages(unittest.TestCase):
     def tearDown(self):
         self.srv.stop()
 
-    def test_fleet_save_invalid_keeps_text(self):
-        res = self.c.post("/config", {"text": BAD + "# <mine>", "comment": "c"})
+    def test_fleet_save_invalid_keeps_nothing(self):
+        res = self.c.api("POST", "/config", {"text": BAD + "# <mine>", "comment": "c"})
         self.assertEqual(res.status, 400)
-        self.assertIn("Not saved", res.text)
-        self.assertIn("threshold = lots", res.text)
-        self.assertIn("# &lt;mine&gt;", res.text)
+        self.assertIn("Not saved", res.json()["error"])
+        self.assertTrue(res.json()["errors"])
         self.assertIsNone(configs.latest(self.srv.db))
 
     def test_fleet_save_history_diff_restore(self):
-        self.assertEqual(self.c.post("/config", {"text": GOOD, "comment": "first"}).status, 303)
-        self.c.get("/config")
-        self.assertEqual(self.c.post("/config", {"text": GOOD2, "comment": "second"}).status, 303)
-        res = self.c.get("/config")
-        self.assertIn("first", res.text)
-        self.assertIn("second", res.text)
+        res = self.c.api("POST", "/config", {"text": GOOD, "comment": "first"})
+        self.assertEqual(res.status, 201)
+        res = self.c.api("POST", "/config", {"text": GOOD2, "comment": "second"})
+        self.assertEqual(res.status, 201)
+        comments = [h["comment"] for h in self.c.api("GET", "/config").json()["history"]]
+        self.assertIn("first", comments)
+        self.assertIn("second", comments)
         v2 = configs.latest(self.srv.db)["id"]
-        res = self.c.get("/config/versions/%d" % v2)
-        self.assertIn("-threshold = 3", res.text)
-        self.assertIn("+threshold = 4", res.text)
-        self.c.post("/config/versions/%d/restore" % (v2 - 1))
+        diff = self.c.api("GET", "/config/versions/%d" % v2).text
+        self.assertIn("-threshold = 3", diff)
+        self.assertIn("+threshold = 4", diff)
+        res = self.c.api("POST", "/config/versions/%d/restore" % (v2 - 1))
+        self.assertEqual(res.status, 201)
         self.assertEqual(configs.latest(self.srv.db)["text"], GOOD)
         actions = [r["action"] for r in self.srv.db.all("SELECT action FROM audit")]
         self.assertIn("config_restored", actions)
 
     def test_unchanged_not_saved_twice(self):
-        self.c.post("/config", {"text": GOOD})
-        self.c.get("/config")
-        res = self.c.post("/config", {"text": GOOD.replace("\n", "\r\n")})
-        self.assertIn("No changes", res.text)
+        self.c.api("POST", "/config", {"text": GOOD})
+        res = self.c.api("POST", "/config", {"text": GOOD.replace("\n", "\r\n")})
+        self.assertEqual(res.status, 200)
+        self.assertFalse(res.json()["changed"])
         self.assertEqual(self.srv.db.scalar("SELECT COUNT(*) FROM config_versions"), 1)
 
     def test_agent_override_and_managed_toggle(self):
         base = "/agents/%d/config" % self.aid
-        self.assertEqual(self.c.get(base).status, 200)
-        self.c.post(base + "/managed")
+        self.assertEqual(self.c.api("GET", base).status, 200)
+        self.c.api("POST", base + "/managed", {"managed": True})
         self.assertEqual(self.srv.db.scalar("SELECT config_managed FROM agents"), 1)
-        self.c.get(base)
-        self.assertEqual(self.c.post(base, {"text": GOOD2}).status, 303)
-        self.c.get(base)
+        self.assertEqual(self.c.api("POST", base, {"text": GOOD2}).status, 201)
         self.assertEqual(configs.effective(self.srv.db, self.aid)[1], "override")
-        self.c.post(base + "/override/remove")
+        self.c.api("POST", base + "/override/remove")
         self.assertEqual(configs.effective(self.srv.db, self.aid), (None, None))
-        self.assertIn("manage config", self.c.get("/agents/%d" % self.aid).text)
+        detail = self.c.api("GET", "/agents/%d" % self.aid).json()
+        self.assertIn("config", detail)
 
     def test_needs_login(self):
         c = self.srv.client()
-        self.assertEqual(c.get("/config").status, 303)
-        self.assertEqual(c.post("/config", {"text": GOOD}, csrf=False).status, 303)
+        self.assertEqual(c.api("GET", "/config").status, 401)
+        self.assertEqual(c.api("POST", "/config", {"text": GOOD}, csrf=False).status, 401)
 
 
 class FakeAgent:

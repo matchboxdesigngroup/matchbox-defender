@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+- **New dashboard app**: the dashboard is now a React app built with the
+  Astryx design system (Vite, TypeScript; source in `dashboard/`, prebuilt
+  into `defender_server/static/app/`, so installs still need no Node). Same
+  pages and actions; it uses only the `/api/ui/` JSON API. The server-rendered
+  HTML pages are gone (CSV/NDJSON exports stay). Page URLs are unchanged, and
+  unknown pages show the app's not-found page. The CSP now allows inline
+  styles, which Astryx injects at runtime; scripts are still `'self'` only.
+
 - **Dashboard JSON API** (`/api/ui/`): every dashboard page and action as
-  JSON for the coming browser app: session, login/logout, overview, agents,
+  JSON for the browser app: session, login/logout, overview, agents,
   enrollment tokens, agent detail, remote commands, events, managed config
   and versions, fleet blocks, audit. Session cookie auth; POSTs must be same-origin JSON
-  with the CSRF token in `X-CSRF-Token`. The HTML pages are unchanged.
+  with the CSRF token in `X-CSRF-Token`.
 
 - **Fleet IP blocks** (`[fleet]`): with `share = true` a server's automatic
   IP blocks are marked `shared` and the dashboard relays them to every server

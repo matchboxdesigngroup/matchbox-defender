@@ -64,16 +64,6 @@ class TestAggregation(unittest.TestCase):
         paths = analytics.top_paths(self.db, "24h", self.at)
         self.assertEqual((paths[0]["path"], paths[0]["n"], paths[0]["hits"]), ("/x", 5, 4))
 
-    def test_svg_with_no_data(self):
-        series, size = analytics.timeline(self.db, "1h", self.at)
-        svg = analytics.timeline_svg(series, size, "1h")
-        self.assertTrue(svg.startswith("<svg"))
-        self.assertNotIn('class="s1"', svg)
-
-    def test_nice_max(self):
-        self.assertEqual([analytics.nice_max(n) for n in (0, 3, 7, 12, 99, 101, 450)],
-                         [4, 4, 10, 20, 100, 200, 500])
-
 
 class TestOverviewPage(unittest.TestCase):
     def setUp(self):
@@ -86,10 +76,12 @@ class TestOverviewPage(unittest.TestCase):
         self.srv.stop()
 
     def test_empty(self):
-        res = self.c.get("/")
+        res = self.c.api("GET", "/overview")
         self.assertEqual(res.status, 200)
-        self.assertIn("No agents yet", res.text)
-        self.assertIn("<svg", res.text)
+        got = res.json()
+        self.assertEqual(got["agents"], [])
+        self.assertEqual(got["tiles"]["agents_total"], 0)
+        self.assertTrue(got["timeline"]["series"])
 
     def test_with_data_and_attention(self):
         now = int(time.time())
@@ -98,23 +90,30 @@ class TestOverviewPage(unittest.TestCase):
                             "blocked_count = 7 WHERE id = ?", (now - 3600, aid))
         add_event(self.srv.db, aid, 1, now - 60, host="<i>x</i>", path="/<b>")
         add_event(self.srv.db, aid, 2, now - 60, event="circuit_breaker")
-        res = self.c.get("/?range=24h")
+        res = self.c.api("GET", "/overview?range=24h")
         self.assertEqual(res.status, 200)
-        self.assertIn("is offline", res.text)
-        self.assertIn("FAIL in its health check", res.text)
-        self.assertIn("1 circuit-breaker trips", res.text)
-        self.assertIn("/events?event=block&amp;range=24h", res.text)
-        self.assertNotIn("<i>x</i>", res.text)
-        self.assertIn(">7<", res.text)
+        got = res.json()
+        text = " ".join(i["label"] + i["text"] for i in got["attention"])
+        self.assertIn("is offline", text)
+        self.assertIn("FAIL in its health check", text)
+        self.assertIn("1 circuit-breaker trips", text)
+        hrefs = [i["href"] for i in got["attention"]]
+        self.assertIn("/events?event=circuit_breaker&range=24h", hrefs)
+        self.assertEqual(got["top_sites"][0]["host"], "<i>x</i>")
+        self.assertEqual(got["tiles"]["blocked_now"], 7)
 
     def test_bad_range_falls_back(self):
-        self.assertEqual(self.c.get("/?range=99y").status, 200)
+        res = self.c.api("GET", "/overview?range=99y")
+        self.assertEqual(res.status, 200)
+        self.assertEqual(res.json()["range"], "24h")
 
     def test_attention_hook(self):
         hook = lambda app, at: [analytics.item("warn", "custom", "/x", " item")]  # noqa: E731
         analytics.ATTENTION_HOOKS.append(hook)
         try:
-            self.assertIn(">custom</a> item", self.c.get("/").text)
+            items = self.c.api("GET", "/overview").json()["attention"]
+            self.assertIn({"severity": "warn", "label": "custom", "href": "/x", "text": " item"},
+                          items)
         finally:
             analytics.ATTENTION_HOOKS.remove(hook)
 

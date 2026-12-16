@@ -135,9 +135,5 @@ class Client:
         return res
 
     def login(self, username="admin", password=PASSWORD):
-        res = self.post("/login", {"username": username, "password": password, "next": "/"},
-                        csrf=False)
-        if res.status != 303:
-            raise AssertionError("login failed: %d %s" % (res.status, res.text[:200]))
-        self.get("/")  # picks up the session's CSRF token
-        return res
+        """Sign in through the browser app's API; returns the login response."""
+        return self.api_login(username, password)

@@ -13,14 +13,10 @@ applied it keep it until it runs out (at most their fleet.duration).
 
 import datetime
 import ipaddress
-import json
 
 from defender_server import agents as agents_mod
-from defender_server import html
-from defender_server.agents import as_text, parse_ts, post_button
-from defender_server.db import audit, now
-from defender_server.html import page, table, tag
-from defender_server.web import HTTPError, Response, redirect
+from defender_server.agents import parse_ts
+from defender_server.db import now
 
 MAX_PER_SYNC = 200
 MIN_V4_PREFIX = 24
@@ -141,55 +137,7 @@ def sync_hook(app, agent, payload, response):
         response["fleet_more"] = True
 
 
-# ------------------------------------------------------------------- pages
-
-def fleet_page(app, req):
-    at = now()
-    rows = app.db.all("SELECT * FROM fleet_blocks ORDER BY id DESC LIMIT ?", (PAGE_ROWS,))
-    receivers = app.db.all("SELECT name, fleet_mode FROM agents WHERE revoked = 0 "
-                           "AND fleet_mode IS NOT NULL ORDER BY name")
-
-    def state(r):
-        if r["cancelled_by"]:
-            return tag("span", "cancelled", class_="badge muted")
-        if r["expires"] is not None and r["expires"] <= at:
-            return tag("span", "expired", class_="badge muted")
-        return tag("span", "active", class_="badge warn")
-
-    def actions(r):
-        live = not r["cancelled_by"] and (r["expires"] is None or r["expires"] > at)
-        return post_button("/fleet/%d/cancel" % r["id"], "Stop sharing", req, "secondary") \
-            if live else ""
-
-    body = tag("p", "IP blocks one server shared with the others. A server shares its "
-                    "automatic IP blocks when its defender.conf has [fleet] share = true, "
-                    "and applies the others' when [fleet] mode is observe or enforce.",
-               class_="muted")
-    body += tag("h2", "Receiving servers")
-    body += table(["Agent", "Mode"], [[r["name"], r["fleet_mode"]] for r in receivers],
-                  empty="No server applies fleet blocks ([fleet] mode = off everywhere).")
-    body += tag("h2", "Shared blocks")
-    body += table(["Network", "From", "Source", "Reason", "Shared", "Until", "State", ""],
-                  [[r["ip"], as_text(r["origin_name"]), as_text(r["source"]),
-                    as_text(r["reason"]), html.ts(r["created"]),
-                    html.ts(r["expires"]) if r["expires"] else "permanent", state(r),
-                    actions(r)] for r in rows],
-                  empty="No server has shared a block yet.")
-    return Response(page(req, "Fleet blocks", body))
-
-
-def cancel_post(app, req):
-    row = app.db.one("SELECT * FROM fleet_blocks WHERE id = ?", (req.params["id"],))
-    if row is None:
-        raise HTTPError(404)
-    if not row["cancelled_by"]:
-        app.db.execute("UPDATE fleet_blocks SET cancelled_by = ? WHERE id = ?",
-                       (req.session["username"], row["id"]))
-        audit(app.db, "fleet_block_cancelled", username=req.session["username"],
-              target=row["ip"], detail=json.dumps({"id": row["id"],
-                                                   "from": row["origin_name"]}),
-              ip=req.client_ip)
-    return redirect("/fleet")
+# ------------------------------------------------------------ housekeeping
 
 
 def prune(app):
@@ -200,12 +148,8 @@ def prune(app):
 
 def register(app):
     from defender_server import maintenance
-    r = app.router
-    r.add("GET", "/fleet", fleet_page)
-    r.add("POST", "/fleet/<int:id>/cancel", cancel_post)
     if sync_hook not in agents_mod.SYNC_HOOKS:
         agents_mod.SYNC_HOOKS.append(sync_hook)
     if prune not in maintenance.TASKS:
         maintenance.TASKS.append(prune)
-    if ("/fleet", "Fleet blocks") not in html.NAV:
-        html.NAV.append(("/fleet", "Fleet blocks"))
+

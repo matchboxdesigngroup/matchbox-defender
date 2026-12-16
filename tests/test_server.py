@@ -3,6 +3,7 @@
 
 import io
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from unittest import mock
 
 from server_helper import PASSWORD, ROOT, LiveServer
 
-from defender_server import auth, cli, db as dbmod, html, settings, web
+from defender_server import auth, cli, db as dbmod, settings, web
 
 
 class TestSettings(unittest.TestCase):
@@ -77,25 +78,6 @@ class TestPasswords(unittest.TestCase):
             auth.check_username("bad name")
 
 
-class TestEscaping(unittest.TestCase):
-    def test_render_escapes(self):
-        out = html.render("<p>${x}</p>", x='<script>"&')
-        self.assertEqual(out, "<p>&lt;script&gt;&quot;&amp;</p>")
-
-    def test_markup_passes(self):
-        self.assertEqual(html.render("${x}", x=html.Markup("<b>")), "<b>")
-
-    def test_markup_concat_escapes_plain(self):
-        self.assertEqual(html.Markup("<b>") + "<i>", "<b>&lt;i&gt;")
-
-    def test_tag_attrs(self):
-        self.assertEqual(html.tag("a", "x<", href='"/q', class_="c"),
-                         '<a href="&quot;/q" class="c">x&lt;</a>')
-
-    def test_surrogates_display(self):
-        self.assertEqual(html.escape("/a\udcc0"), "/a%C0")
-
-
 class TestRouterAndProxy(unittest.TestCase):
     def test_router(self):
         r = web.Router()
@@ -138,26 +120,45 @@ class TestLive(unittest.TestCase):
     def tearDown(self):
         self.srv.stop()
 
-    def test_redirects_to_login(self):
-        res = self.c.get("/")
+    def login(self, **headers):
+        return self.c.api("POST", "/login", {"username": "admin", "password": PASSWORD},
+                          csrf=False, headers=headers)
+
+    def test_pages_serve_the_app(self):
+        for path in ("/", "/login", "/agents", "/agents/3", "/agents/3/config", "/events",
+                     "/events/9", "/config", "/config/versions/2", "/fleet", "/audit"):
+            res = self.c.get(path)
+            self.assertEqual(res.status, 200, path)
+            self.assertIn('<div id="root">', res.text)
+            self.assertIn("/static/app/assets/", res.text)
+            self.assertEqual(res.headers["Cache-Control"], "no-store")
+        res = self.c.get("/nope")
+        self.assertEqual(res.status, 404)
+        self.assertIn('<div id="root">', res.text)
+
+    def test_exports_redirect_to_login(self):
+        res = self.c.get("/events.csv")
         self.assertEqual(res.status, 303)
-        self.assertTrue(res.headers["Location"].startswith("/login?next=%2F"))
+        self.assertTrue(res.headers["Location"].startswith("/login?next=%2Fevents.csv"))
 
     def test_security_headers(self):
         res = self.c.get("/login")
         self.assertEqual(res.status, 200)
-        self.assertIn("default-src 'self'", res.headers["Content-Security-Policy"])
+        csp = res.headers["Content-Security-Policy"]
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("script-src 'self';", csp)
+        self.assertNotIn("script-src 'self' 'unsafe", csp)
         self.assertEqual(res.headers["X-Frame-Options"], "DENY")
         self.assertEqual(res.headers["X-Content-Type-Options"], "nosniff")
 
     def test_login_logout(self):
-        res = self.c.login()
+        res = self.c.api_login()
         cookie = res.headers["Set-Cookie"]
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
-        self.assertEqual(self.c.get("/").status, 200)
-        self.assertEqual(self.c.post("/logout").status, 303)
-        self.assertEqual(self.c.get("/").status, 303)
+        self.assertEqual(self.c.api("GET", "/session").status, 200)
+        self.assertEqual(self.c.api("POST", "/logout").status, 200)
+        self.assertEqual(self.c.api("GET", "/session").status, 401)
         actions = [r["action"] for r in self.srv.db.all("SELECT action FROM audit ORDER BY id")]
         self.assertEqual(actions[-2:], ["login", "logout"])
 
@@ -165,29 +166,26 @@ class TestLive(unittest.TestCase):
         srv = LiveServer(secure_cookies=True)
         try:
             srv.add_user()
-            res = srv.client().post("/login", {"username": "admin", "password": PASSWORD},
-                                    csrf=False)
+            res = srv.client().api_login()
             self.assertIn("Secure", res.headers["Set-Cookie"])
         finally:
             srv.stop()
 
     def test_wrong_password(self):
-        res = self.c.post("/login", {"username": "admin", "password": "nope"}, csrf=False)
+        res = self.c.api("POST", "/login", {"username": "admin", "password": "nope"}, csrf=False)
         self.assertEqual(res.status, 401)
-        self.assertIn("Wrong username or password", res.text)
-        res = self.c.post("/login", {"username": "ghost", "password": "nope"}, csrf=False)
+        self.assertIn("Wrong username or password", res.json()["error"])
+        res = self.c.api("POST", "/login", {"username": "ghost", "password": "nope"}, csrf=False)
         self.assertEqual(res.status, 401)
 
     def test_disabled_user_cannot_login(self):
         auth.set_disabled(self.srv.db, "admin", True)
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False)
-        self.assertEqual(res.status, 401)
+        self.assertEqual(self.login().status, 401)
 
     def test_throttle(self):
         for _ in range(auth.THROTTLE_PER_USER):
-            self.c.post("/login", {"username": "admin", "password": "nope"}, csrf=False)
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False)
-        self.assertEqual(res.status, 429)
+            self.c.api("POST", "/login", {"username": "admin", "password": "nope"}, csrf=False)
+        self.assertEqual(self.login().status, 429)
 
     def test_user_throttle_is_per_ip(self):
         for _ in range(auth.THROTTLE_PER_USER):
@@ -197,30 +195,23 @@ class TestLive(unittest.TestCase):
         self.assertIsNotNone(auth.authenticate(self.srv.db, "admin", PASSWORD, "10.1.1.1"))
 
     def test_cross_site_login_refused(self):
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
-                          headers={"Origin": "https://evil.example"})
-        self.assertEqual(res.status, 403)
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
-                          headers={"Origin": "null"})
-        self.assertEqual(res.status, 403)
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
-                          headers={"Origin": self.srv.url})
-        self.assertEqual(res.status, 303)
+        self.assertEqual(self.login(Origin="https://evil.example").status, 403)
+        self.assertEqual(self.login(Origin="null").status, 403)
+        self.assertEqual(self.login(Origin=self.srv.url).status, 200)
 
     def test_origin_behind_proxy_with_rewritten_host(self):
         # The test client connects from 127.0.0.1, a trusted proxy by default.
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD}, csrf=False,
-                          headers={"Origin": "https://dash.example", "Host": "127.0.0.1:1",
-                                   "X-Forwarded-Host": "dash.example"})
-        self.assertEqual(res.status, 303)
+        res = self.login(**{"Origin": "https://dash.example", "Host": "127.0.0.1:1",
+                            "X-Forwarded-Host": "dash.example"})
+        self.assertEqual(res.status, 200)
 
     def test_forwarded_host_ignored_from_untrusted_peer(self):
         srv = LiveServer(trusted_proxy=("10.9.9.9",))
         try:
             srv.add_user()
-            res = srv.client().post("/login", {"username": "admin", "password": PASSWORD},
-                                    csrf=False, headers={"Origin": "https://evil.example",
-                                                         "X-Forwarded-Host": "evil.example"})
+            res = srv.client().api("POST", "/login", {"username": "admin", "password": PASSWORD},
+                                   csrf=False, headers={"Origin": "https://evil.example",
+                                                        "X-Forwarded-Host": "evil.example"})
             self.assertEqual(res.status, 403)
         finally:
             srv.stop()
@@ -236,46 +227,39 @@ class TestLive(unittest.TestCase):
         self.assertLessEqual(self.srv.db.scalar("SELECT MAX(LENGTH(username)) FROM audit"), 64)
 
     def test_csrf_required(self):
-        self.c.login()
-        self.assertEqual(self.c.post("/logout", {"csrf": "wrong"}).status, 403)
-        self.assertEqual(self.c.post("/logout", csrf=False).status, 403)
-        self.assertEqual(self.c.get("/").status, 200)  # still logged in
-
-    def test_open_redirect_blocked(self):
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD,
-                                     "next": "//evil.example/"}, csrf=False)
-        self.assertEqual(res.headers["Location"], "/")
-
-    def test_next_kept(self):
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD,
-                                     "next": "/agents"}, csrf=False)
-        self.assertEqual(res.headers["Location"], "/agents")
+        self.c.api_login()
+        res = self.c.api("POST", "/logout", headers={"X-CSRF-Token": "wrong"})
+        self.assertEqual(res.status, 403)
+        self.assertEqual(self.c.api("POST", "/logout", csrf=False).status, 403)
+        self.assertEqual(self.c.api("GET", "/session").status, 200)  # still logged in
 
     def test_password_change_ends_sessions(self):
-        self.c.login()
+        self.c.api_login()
         auth.set_password(self.srv.db, "admin", "another long password")
-        self.assertEqual(self.c.get("/").status, 303)
+        self.assertEqual(self.c.api("GET", "/session").status, 401)
 
     def test_expired_session(self):
-        self.c.login()
+        self.c.api_login()
         self.srv.db.execute("UPDATE sessions SET expires = ?", (int(time.time()) - 1,))
-        self.assertEqual(self.c.get("/").status, 303)
+        self.assertEqual(self.c.api("GET", "/session").status, 401)
 
     def test_static_and_traversal(self):
-        self.assertEqual(self.c.get("/static/style.css").status, 200)
+        self.assertEqual(self.c.get("/static/app/index.html").status, 404)  # served at page URLs
+        res = self.c.get("/")
+        asset = re.search(r'/static/(app/assets/[^"]+\.js)', res.text).group(1)
+        res = self.c.get("/static/" + asset)
+        self.assertEqual(res.status, 200)
+        self.assertIn("immutable", res.headers["Cache-Control"])
         self.assertEqual(self.c.get("/static/../db.py").status, 404)
         self.assertEqual(self.c.get("/static/%2e%2e%2fdb.py").status, 404)
+        self.assertEqual(self.c.get("/static/app/../../db.py").status, 404)
+        self.assertEqual(self.c.get("/static/app/assets/..%2f..%2fviews.py").status, 404)
+        self.assertEqual(self.c.get("/static/views.py").status, 404)
 
-    def test_404_and_405(self):
-        self.c.login()
-        self.assertEqual(self.c.get("/nope").status, 404)
-        self.assertEqual(self.c.get("/logout").status, 405)
-
-    def test_header_injection_in_next(self):
-        res = self.c.post("/login", {"username": "admin", "password": PASSWORD,
-                                     "next": "/\r\nSet-Cookie: mds_session=x"}, csrf=False)
-        self.assertEqual(res.headers["Location"], "/")
-        self.assertEqual(len(res.headers.get_all("Set-Cookie")), 1)
+    def test_405(self):
+        self.c.api_login()
+        self.assertEqual(self.c.get("/api/ui/logout").status, 405)
+        self.assertEqual(self.c.request("POST", "/agents").status, 405)
 
     def test_throttle_counts_parallel_attempts(self):
         import threading
@@ -297,7 +281,7 @@ class TestLive(unittest.TestCase):
     def test_chunked_refused(self):
         import http.client
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.httpd.server_port, timeout=5)
-        conn.putrequest("POST", "/login")
+        conn.putrequest("POST", "/api/ui/login")
         conn.putheader("Transfer-Encoding", "chunked")
         conn.endheaders()
         conn.send(b"0\r\n\r\n")
@@ -312,13 +296,13 @@ class TestLive(unittest.TestCase):
         # The oversized body is drained, so the client reads a clean 413.
         import http.client
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.httpd.server_port, timeout=5)
-        conn.request("POST", "/login", body=b"a" * (web.MAX_BODY + 10),
+        conn.request("POST", "/api/ui/login", body=b"a" * (web.MAX_BODY + 10),
                      headers={"Content-Type": "application/x-www-form-urlencoded"})
         self.assertEqual(conn.getresponse().status, 413)
         conn.close()
         # Beyond 4x the limit it is not drained: the connection is just closed.
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.httpd.server_port, timeout=5)
-        conn.putrequest("POST", "/login")
+        conn.putrequest("POST", "/api/ui/login")
         conn.putheader("Content-Length", str(web.MAX_BODY * 10))
         conn.endheaders()
         self.assertEqual(conn.getresponse().status, 413)

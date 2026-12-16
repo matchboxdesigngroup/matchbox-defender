@@ -17,18 +17,27 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from defender_server import auth
-from defender_server.html import Markup, page
 
 MAX_BODY = 1024 * 1024          # forms and normal API calls
 MAX_API_BODY = 8 * 1024 * 1024  # agent sync batches
 SESSION_COOKIE = "mds_session"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
-                ".js": "text/javascript; charset=utf-8"}
+                ".js": "text/javascript; charset=utf-8", ".woff2": "font/woff2",
+                ".woff": "font/woff", ".png": "image/png", ".ico": "image/x-icon"}
+# The browser app's files: app/index.html and app/assets/<name>-<hash>.<ext>.
+STATIC_NAME = re.compile(r"(?:app/(?:assets/)?)?[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[a-z0-9]+")
 
+# Scripts only from this origin, never inline. Styles may be inline: Astryx
+# (the browser app's design system) adds <style> elements at runtime for theme
+# overrides, popover positioning and code highlighting, and has no nonce hook.
+# React renders every value as text, so there is no markup to inject a style
+# into, and inline styles cannot run code.
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
-                               "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; "
+                               "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                               "object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
+                               "base-uri 'none'",
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
@@ -186,19 +195,27 @@ class App:
         title = titles.get(status, "Error")
         if req.path.startswith("/api/"):
             return json_response({"error": message or title}, status)
-        body = page(req, title, Markup("<p>") + (message or title) + Markup("</p>"))
-        return Response(body, status)
+        if status == 404 and req.method in ("GET", "HEAD") and not req.path.startswith("/static/"):
+            # The browser app shows its own "not found" for an unknown page.
+            from defender_server import views
+            try:
+                return views.app_page(404)
+            except HTTPError:
+                pass
+        return Response(message or title, status, "text/plain; charset=utf-8")
 
     def static(self, name):
-        if not re.fullmatch(r"[A-Za-z0-9_-]+\.[a-z]+", name):
+        if not STATIC_NAME.fullmatch(name) or ".." in name:
             raise HTTPError(404)
         ext = os.path.splitext(name)[1]
-        path = os.path.join(STATIC_DIR, name)
+        path = os.path.join(STATIC_DIR, *name.split("/"))
         if ext not in STATIC_TYPES or not os.path.isfile(path):
             raise HTTPError(404)
         with open(path, "rb") as fh:
             resp = Response(fh.read(), 200, STATIC_TYPES[ext])
-        resp.headers["Cache-Control"] = "public, max-age=300"
+        # Built assets carry a content hash in their name, so they never change.
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" \
+            if name.startswith("app/assets/") else "public, max-age=300"
         return resp
 
 
@@ -263,8 +280,8 @@ def unmap(addr):
 def same_origin(req):
     """False if the browser says this request came from another site.
 
-    Browsers send Origin on every cross-site POST, so this covers forms that
-    cannot carry a session CSRF token yet (the login form).
+    Browsers send Origin on every cross-site POST, so this covers requests
+    that cannot carry a session CSRF token yet (sign-in).
     """
     origin = req.headers.get("Origin")
     if not origin:

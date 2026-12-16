@@ -17,8 +17,11 @@ matchbox-defender agent status | tee /tmp/agent-status
 grep -q "last sync:" /tmp/agent-status && ! grep -q "last sync:      never" /tmp/agent-status
 # Log in and check the agent and the block/unblock events from smoke_install.sh.
 jar=$(mktemp)
-curl -sf -c "$jar" -o /dev/null -d 'username=admin&password=a long smoke-test password' \
-    http://127.0.0.1:8640/login
-curl -sf -b "$jar" http://127.0.0.1:8640/agents | grep -q smoke-01
-curl -sf -b "$jar" 'http://127.0.0.1:8640/events?range=all' | grep -q index.nginx-debian.html
+api=http://127.0.0.1:8640/api/ui
+curl -sf -c "$jar" -o /dev/null -H 'Content-Type: application/json' \
+    -d '{"username": "admin", "password": "a long smoke-test password"}' "$api/login"
+curl -sf -b "$jar" "$api/agents" | grep -q '"smoke-01"'
+curl -sf -b "$jar" "$api/events?range=all" | grep -q index.nginx-debian.html
+# The browser app itself is served from the package, with no Node on the box.
+curl -sf http://127.0.0.1:8640/ | grep -q '/static/app/assets/'
 echo "smoke dashboard: ok"
