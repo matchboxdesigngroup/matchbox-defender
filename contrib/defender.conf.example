@@ -38,6 +38,11 @@ window = 60s
 dynamic_threshold = 120   ; requests for anything but static files
 error_threshold = 30      ; 4xx and 5xx responses
 unique_404 = 10           ; 404/410 responses for distinct paths
+burst_window = 10s        ; short window for page floods and 499 floods:
+dynamic_burst = 60        ; dynamic requests within burst_window
+abandon_burst = 20        ; 499s within burst_window (0s burst_window: off)
+; error responses that never count, [STATUS:]GLOB on the path:
+; ignore = 401:/wp-json/* 404:/wp-json/wp/v2/* /.well-known/* */undefinedwc/store/* ...
 deny_threshold = 20       ; error log "access forbidden by rule" lines...
 deny_window = 120s
 limit_req_threshold = 30  ; ...and "limiting requests" (site cap zones excepted)
