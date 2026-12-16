@@ -143,8 +143,10 @@ def add_enforcement(text, snippet_line, ip_line=None):
     then defender's path snippet. -> (new text, number of blocks changed)."""
     ip_re = BLOCKLIST_INCLUDE_RE
     if ip_line:
-        ip_re = re.compile(r"[ \t]*(?:%s|include\s+[^;\n]*blocklist\.conf\s*;)[^\n]*\n?"
-                           % re.escape(ip_line))
+        # Only an active include of this snippet (or nginx-blocklist's stock
+        # path) counts: not a commented-out line, not some ua-blocklist.conf.
+        ip_re = re.compile(r"^[ \t]*(?:%s|include\s+(?:/etc/nginx/)?snippets/blocklist\.conf\s*;)"
+                           r"[^\n]*\n?" % re.escape(ip_line), re.M)
     updated, count = text, 0
     for open_at, close_at in reversed(http_server_blocks(text)):
         body = text[open_at + 1:close_at]
@@ -226,6 +228,7 @@ def cmd_setup(args, out):
 
     main_conf = main_config_path(dump)
     targets = [map_conf] + ([ip_conf] if not foreign else [])
+    staged_includes = set()
     for target in targets:
         if apply.config_was_read(dump, target) or include_covers(dump, target, prefix):
             continue
@@ -233,8 +236,9 @@ def cmd_setup(args, out):
         original = staged(main_conf)
         if original is None:
             raise ToolError("cannot read %s" % main_conf, EXIT_USAGE)
-        if line in original:
+        if line in staged_includes:
             continue  # already staged for the other file in the same directory
+        staged_includes.add(line)
         point = find_http_insert_point(original)
         if point is None:
             raise ToolError("no top-level `http { ... }` block in %s; add `%s` inside it by hand"

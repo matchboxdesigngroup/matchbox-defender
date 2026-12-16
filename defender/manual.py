@@ -190,6 +190,10 @@ def cmd_prune(args, out):
     cfg = load_config(args)
     result = apply.apply_blocks(cfg, out, dry_run=args.dry_run, force=args.force, action="prune",
                                 source=_source(args))
+    ip_result = ipblock.prune(cfg, out, dry_run=args.dry_run, force=args.force,
+                              source=_source(args))
+    if ip_result is not None:
+        result["ip"] = ip_result
     _report(out, result, "Pruned %s" % _plural(len(result["expired"]), "expired path"))
     return EXIT_OK
 

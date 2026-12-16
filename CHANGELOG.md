@@ -9,6 +9,8 @@
   existing list and its metadata are read from `blocked_ips.conf`.
   Changes share defender's validate, verify, reload and rollback path, lock
   and reload throttle. `--defer` stages a change for the next `apply`.
+  Expired IP entries are dropped by the watch daemon and by top-level
+  `prune` and `apply`, so nginx-blocklist's prune timer is not needed.
 - `setup --enforce` wires both snippets into every server block, the IP
   blocklist first. `check` reports IP coverage, sync, risky entries and a
   missing `real_ip` behind a proxy. `status` and `apply` include IP blocks.

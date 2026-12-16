@@ -38,7 +38,8 @@ BROAD_V6_PREFIX = 48
 HEADER = "# Managed by matchbox-defender. Do not edit by hand."
 ENFORCE_RE = re.compile(r"if\s*\(\s*\$%s\s*\)" % GEO_VAR)
 GEO_DECL_RE = re.compile(r"\bgeo\s+(?:\S+\s+)?\$%s\s*\{" % GEO_VAR)
-ENTRY_RE = re.compile(r"^\s*([0-9A-Fa-f.:]+/\d+)\s+1;(?:\s*#\s*(.*))?$", re.M)
+# A bare `1.2.3.4 1;` (no prefix) is valid geo syntax and often hand-added.
+ENTRY_RE = re.compile(r"^\s*([0-9A-Fa-f.:]+(?:/\d+)?)\s+1;(?:\s*#\s*(.*))?$", re.M)
 META_RE = re.compile(r"(added|expires|source|reason)=(.*?)(?=\s+(?:added|expires|source|reason)=|$)")
 STATE_FILE = "ip-state.json"
 # Detector calls (source other than manual/dashboard) that add more than this
@@ -235,14 +236,31 @@ def local_addresses():
     return clean
 
 
+def _unmapped(addr):
+    """1.2.3.4 for ::ffff:1.2.3.4, so it is compared against IPv4 blocks."""
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ipaddress.ip_network(ip))
+
+
 def ssh_peer():
+    """The address of the operator's SSH session. sudo's env_reset drops
+    SSH_CLIENT, so fall back to `who -m` (the login record of this tty)."""
     for name in ("SSH_CLIENT", "SSH_CONNECTION"):
         value = os.environ.get(name, "").split()
         if value:
             try:
-                return str(ipaddress.ip_network(value[0], strict=False))
+                return _unmapped(value[0])
             except ValueError:
                 continue
+    code, out, _ = run(["who", "-m"], timeout=5)
+    m = re.search(r"\(([0-9A-Fa-f.:%]+)\)\s*$", out.strip()) if code == 0 else None
+    if m:
+        try:
+            return _unmapped(m.group(1))
+        except ValueError:
+            pass
     return None
 
 
@@ -322,7 +340,8 @@ def _mark_reload(**fields):
 
 def apply_entries(cfg, out, entries, action, dry_run=False, force=False, defer=False,
                   now=None, extra=None):
-    """Make `entries` the live IP blocklist. -> result dict. Raises ToolError."""
+    """Make `entries` the live IP blocklist. -> result dict. Raises ToolError.
+    Unless dry_run, the caller holds apply.Lock() (see change())."""
     apply.require_nginx()
     require_setup()
     now = now or utcnow()
@@ -354,52 +373,67 @@ def apply_entries(cfg, out, entries, action, dry_run=False, force=False, defer=F
     if not defer and not apply.nginx_running():
         raise ToolError("nginx does not appear to be running; refusing to change config that "
                         "cannot be reloaded (use --defer to stage it)", EXIT_NO_NGINX)
-    with apply.Lock():
-        shared = apply.load_state()
-        waited = 0.0 if (defer or force) else apply.wait_for_reload_window(
-            shared, cfg.reload_interval, out)
-        saved = {}
-        if changed:
-            result["nginx_t"], saved = apply.commit(changed)
-        save_state({"entries": entries})
-        if defer:
-            _mark_reload(pending_reload=True)
-            result["pending_reload"] = True
-            return result
-        dump = apply.soft_dump()
-        for path in (conf, entries_path):
-            if apply.config_was_read(dump, path) is False:
-                apply.restore(saved)
-                save_state(state)
-                raise ToolError("%s is not read by the running nginx, so nothing would be "
-                                "blocked; run `matchbox-defender setup`. Nothing was changed."
-                                % path, EXIT_NO_NGINX)
-        enforcing = bool(ENFORCE_RE.search(dump)) if dump else None
-        if enforcing is False and not force:
+    shared = apply.load_state()
+    waited = 0.0 if (defer or force) else apply.wait_for_reload_window(
+        shared, cfg.reload_interval, out)
+    saved = {}
+    if changed:
+        result["nginx_t"], saved = apply.commit(changed)
+    save_state({"entries": entries})
+    if defer:
+        _mark_reload(pending_reload=True)
+        result["pending_reload"] = True
+        return result
+    dump = apply.soft_dump()
+    for path in (conf, entries_path):
+        if apply.config_was_read(dump, path) is False:
             apply.restore(saved)
             save_state(state)
-            raise ToolError("no server block acts on $%s, so blocked addresses would still be "
-                            "served; run `matchbox-defender setup --enforce`. Nothing was "
-                            "changed." % GEO_VAR, EXIT_NO_NGINX)
-        code, rout, rerr = run(nginx_cmd("-s", "reload"))
-        if code != 0:
-            _mark_reload(pending_reload=True)
-            raise ToolError("nginx -t passed but `nginx -s reload` failed; the new list is on "
-                            "disk, running workers still have the old one", EXIT_VALIDATION,
-                            {"reload_output": (rout + rerr).strip()})
-        shared = _mark_reload(last_reload_epoch=time.time(), pending_reload=False,
-                              reload_count=int(apply.load_state().get("reload_count") or 0) + 1)
+            raise ToolError("%s is not read by the running nginx, so nothing would be "
+                            "blocked; run `matchbox-defender setup`. Nothing was changed."
+                            % path, EXIT_NO_NGINX)
+    enforcing = bool(ENFORCE_RE.search(dump)) if dump else None
+    if enforcing is False and not force:
+        apply.restore(saved)
+        save_state(state)
+        raise ToolError("no server block acts on $%s, so blocked addresses would still be "
+                        "served; run `matchbox-defender setup --enforce`. Nothing was "
+                        "changed." % GEO_VAR, EXIT_NO_NGINX)
+    code, rout, rerr = run(nginx_cmd("-s", "reload"))
+    if code != 0:
+        _mark_reload(pending_reload=True)
+        raise ToolError("nginx -t passed but `nginx -s reload` failed; the new list is on "
+                        "disk, running workers still have the old one", EXIT_VALIDATION,
+                        {"reload_output": (rout + rerr).strip()})
+    shared = _mark_reload(last_reload_epoch=time.time(), pending_reload=False,
+                          reload_count=int(apply.load_state().get("reload_count") or 0) + 1)
     result.update(reloaded=True, waited_seconds=round(waited, 2), enforcement_present=enforcing)
     return result
 
 
-def change(cfg, out, entries, action, source, reason="", dry_run=False, force=False,
-           defer=False, now=None, extra=None, durations=None):
-    """apply_entries plus the audit log."""
+def change(cfg, out, mutate, action, source, reason="", dry_run=False, force=False,
+           defer=False, now=None, durations=None):
+    """Apply `mutate` to the IP list and make it live, with the audit log.
+
+    mutate(entries) -> (new entries, extra result fields). It runs on state
+    read under the apply lock, so two changes at once (a detector and an
+    operator) cannot overwrite each other's blocks.
+    """
     now = now or utcnow()
-    before = load_state()["entries"]
+
+    def run_it():
+        before = load_state()["entries"]
+        entries, extra = mutate(dict(before))
+        return before, entries, apply_entries(cfg, out, entries, action, dry_run, force,
+                                              defer, now, extra)
     try:
-        result = apply_entries(cfg, out, entries, action, dry_run, force, defer, now, extra)
+        if dry_run:
+            before, entries, result = run_it()
+        else:
+            apply.require_root()
+            require_setup()
+            with apply.Lock():
+                before, entries, result = run_it()
     except ToolError as exc:
         if exc.exit_code in (EXIT_VALIDATION, EXIT_NO_NGINX) and not dry_run:
             events.emit("apply_failed", source=source, reason="ip %s: %s" % (action, exc.message))
@@ -414,6 +448,19 @@ def change(cfg, out, entries, action, source, reason="", dry_run=False, force=Fa
             events.emit("ip_expire" if cidr in expired else "ip_unblock", ip=cidr,
                         source="auto" if cidr in expired else source, reason=reason)
     return result
+
+
+def drop_expired(entries, now):
+    """-> (entries without expired ones, expired cidrs)."""
+    expired = expired_entries(entries, now)
+    return {c: m for c, m in entries.items() if c not in expired}, expired
+
+
+def check_ttl(duration):
+    if duration is not None and duration <= 0:
+        raise ToolError("ttl must be greater than zero (omit --ttl for a permanent block)",
+                        EXIT_USAGE)
+    return duration
 
 
 def _dump_for_guards():
@@ -438,10 +485,11 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
         cidr = widen(normalise_cidr(ip), cfg.ip_v6_prefix)
     except ToolError as exc:
         return {"status": "refused", "network": None, "reasons": [exc.message]}
-    duration = int(ttl) if ttl else None
-    entries = dict(load_state()["entries"])
-    for gone in expired_entries(entries, now):
-        del entries[gone]
+    try:
+        duration = check_ttl(int(ttl) if ttl is not None else None)
+    except (ToolError, ValueError) as exc:
+        return {"status": "refused", "network": cidr, "reasons": [str(exc)]}
+    entries, _ = drop_expired(load_state()["entries"], now)
     covered = covering_entry(entries, cidr, now)
     if covered is not None and covered != cidr:
         return {"status": "covered", "network": cidr, "covered_by": covered}
@@ -463,19 +511,29 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
         events.emit("ip_block", ip=cidr, duration=duration, source=source, reason=reason,
                     observe=True)
         return {"status": "observe", "network": cidr}
-    existing = entries.get(cidr) or {}
-    entries[cidr] = {"added": existing.get("added") or iso(now),
-                     "expires": iso(now + datetime.timedelta(seconds=duration)) if duration else None,
-                     "reason": clean_comment(reason), "source": clean_comment(source)}
+    expires = iso(now + datetime.timedelta(seconds=duration)) if duration else None
+
+    def mutate(current):
+        current, expired = drop_expired(current, now)
+        existing = current.get(cidr) or {}
+        if existing.get("expires") is None and existing:
+            expires_at = None  # never shorten a permanent block
+        elif existing.get("expires") and expires and existing["expires"] > expires:
+            expires_at = existing["expires"]  # nor a longer one
+        else:
+            expires_at = expires
+        current[cidr] = {"added": existing.get("added") or iso(now), "expires": expires_at,
+                         "reason": existing.get("reason") or clean_comment(reason),
+                         "source": existing.get("source") or clean_comment(source)}
+        return current, {"updated": [cidr] if existing else [], "expired": expired}
     try:
-        result = change(cfg, out, entries, "block", source, reason, defer=defer, now=now,
-                        extra={"updated": [cidr] if existing else []},
+        result = change(cfg, out, mutate, "block", source, reason, defer=defer, now=now,
                         durations={cidr: duration})
     except ToolError as exc:
         return {"status": "failed", "network": cidr, "error": exc.message,
                 "exit_code": exc.exit_code}
     return {"status": "blocked", "network": cidr, "reloaded": result["reloaded"],
-            "expires": entries[cidr]["expires"]}
+            "expires": expires}
 
 
 # ---------------------------------------------------------------- commands
@@ -509,16 +567,16 @@ def _addresses(n):
 
 def cmd_add(args, out):
     cfg, now = _load_cfg(args), utcnow()
-    entries = dict(load_state()["entries"])
     duration = None
     if args.ttl:
         try:
             duration = parse_duration(args.ttl)
         except ValueError as exc:
             raise ToolError(str(exc), EXIT_USAGE)
+        check_ttl(duration)
     expires = iso(now + datetime.timedelta(seconds=duration)) if duration else None
+    cidrs = []
     protected = None if args.force else protected_networks(cfg, _dump_for_guards())
-    added, updated, warnings = [], [], []
     for raw in args.address:
         cidr = normalise_cidr(raw)
         reasons = safety_findings(cidr, cfg, protected=protected or [])
@@ -526,48 +584,58 @@ def cmd_add(args, out):
             raise ToolError("refusing to block %s: %s. Re-run with --force if you are certain."
                             % (cidr, "; ".join(reasons)), EXIT_USAGE,
                             {"address": cidr, "reasons": reasons})
-        (updated if cidr in entries else added).append(cidr)
-        entries[cidr] = {"added": (entries.get(cidr) or {}).get("added") or iso(now),
-                         "expires": expires, "reason": clean_comment(args.reason),
-                         "source": _source(args)}
+        cidrs.append(cidr)
+    warnings = []
     if args.force:
-        warnings = [r for c in added + updated
-                    for r in safety_findings(c, cfg, _dump_for_guards())]
+        warnings = [r for c in cidrs for r in safety_findings(c, cfg, _dump_for_guards())]
         for w in warnings:
             out.warn("WARNING: %s (forced)" % w)
-    for cidr in added:
-        out.say("+ %s  %s" % (cidr, "ttl=%s" % human_duration(duration) if duration else "(permanent)"))
-    for cidr in updated:
-        out.say("~ %s (already blocked; metadata refreshed)" % cidr)
-    result = change(cfg, out, entries, "add", _source(args), args.reason, dry_run=args.dry_run,
+
+    def mutate(entries):
+        added, updated = [], []
+        for cidr in cidrs:
+            (updated if cidr in entries else added).append(cidr)
+            entries[cidr] = {"added": (entries.get(cidr) or {}).get("added") or iso(now),
+                             "expires": expires, "reason": clean_comment(args.reason),
+                             "source": _source(args)}
+        for cidr in added:
+            out.say("+ %s  %s" % (cidr, "ttl=%s" % human_duration(duration)
+                                  if duration else "(permanent)"))
+        for cidr in updated:
+            out.say("~ %s (already blocked; metadata refreshed)" % cidr)
+        return entries, {"added": added, "updated": updated, "warnings": warnings,
+                         "expires": expires}
+    result = change(cfg, out, mutate, "add", _source(args), args.reason, dry_run=args.dry_run,
                     force=args.force, defer=args.defer, now=now,
-                    extra={"added": added, "updated": updated, "warnings": warnings,
-                           "expires": expires},
-                    durations={c: duration for c in added + updated})
+                    durations={c: duration for c in cidrs})
     _say_result(out, result, _addresses)
     return EXIT_OK
 
 
 def cmd_remove(args, out):
     cfg = _load_cfg(args)
-    entries = dict(load_state()["entries"])
-    removed, missing = [], []
-    for raw in args.address:
-        cidr = normalise_cidr(raw)
-        if entries.pop(cidr, None) is not None:
-            removed.append(cidr)
-            out.say("- %s" % cidr)
-        else:
-            missing.append(cidr)
+    cidrs = [normalise_cidr(raw) for raw in args.address]
+    present = load_state()["entries"]
+    if not any(c in present for c in cidrs):
+        for cidr in cidrs:
             out.say("%s is not blocked; nothing to do." % cidr)
-    if not removed:
-        out.emit({"action": "remove", "removed": [], "missing": missing, "changed": False,
-                  "reason": "not present", "blocked": sort_networks(entries),
-                  "count": len(entries)})
+        out.emit({"action": "remove", "removed": [], "missing": cidrs, "changed": False,
+                  "reason": "not present", "blocked": sort_networks(present),
+                  "count": len(present)})
         return EXIT_OK
-    result = change(cfg, out, entries, "remove", _source(args), args.reason,
-                    dry_run=args.dry_run, force=args.force, defer=args.defer,
-                    extra={"removed": removed, "missing": missing})
+
+    def mutate(entries):
+        removed, missing = [], []
+        for cidr in cidrs:
+            if entries.pop(cidr, None) is not None:
+                removed.append(cidr)
+                out.say("- %s" % cidr)
+            else:
+                missing.append(cidr)
+                out.say("%s is not blocked; nothing to do." % cidr)
+        return entries, {"removed": removed, "missing": missing}
+    result = change(cfg, out, mutate, "remove", _source(args), args.reason,
+                    dry_run=args.dry_run, force=args.force, defer=args.defer)
     _say_result(out, result, _addresses)
     return EXIT_OK
 
@@ -581,26 +649,37 @@ def cmd_flush(args, out):
     if not (args.yes or args.dry_run):
         raise ToolError("flush removes all %s. Re-run with --yes." % _addresses(len(entries)),
                         EXIT_USAGE)
-    result = change(_load_cfg(args), out, {}, "flush", _source(args), dry_run=args.dry_run,
-                    force=args.force, defer=args.defer,
-                    extra={"removed": sort_networks(entries)})
+    result = change(_load_cfg(args), out, lambda e: ({}, {"removed": sort_networks(e)}), "flush",
+                    _source(args), dry_run=args.dry_run, force=args.force, defer=args.defer)
     _say_result(out, result, _addresses)
     return EXIT_OK
 
 
+def prune(cfg, out, dry_run=False, force=False, defer=False, source="manual", now=None):
+    """Drop expired IP entries and make that live. -> result, or None when
+    nothing has expired (or setup has not created the IP files)."""
+    now = now or utcnow()
+    if not os.path.isfile(env_path("IP_CONF")) or \
+            not expired_entries(load_state()["entries"], now):
+        return None
+
+    def mutate(entries):
+        entries, expired = drop_expired(entries, now)
+        for cidr in expired:
+            out.say("- %s (expired)" % cidr)
+        return entries, {"expired": expired}
+    return change(cfg, out, mutate, "prune", source, dry_run=dry_run, force=force,
+                  defer=defer, now=now)
+
+
 def cmd_prune(args, out):
-    now = utcnow()
     entries = load_state()["entries"]
-    expired = expired_entries(entries, now)
-    if not expired:
+    result = prune(_load_cfg(args), out, dry_run=args.dry_run, force=args.force,
+                   defer=args.defer, source=_source(args))
+    if result is None:
         out.say("Nothing has expired.")
         out.emit({"action": "prune", "changed": False, "expired": [], "count": len(entries)})
         return EXIT_OK
-    for cidr in expired:
-        out.say("- %s (expired)" % cidr)
-    keep = {c: m for c, m in entries.items() if c not in expired}
-    result = change(_load_cfg(args), out, keep, "prune", _source(args), dry_run=args.dry_run,
-                    force=args.force, defer=args.defer, now=now, extra={"expired": expired})
     _say_result(out, result, _addresses)
     return EXIT_OK
 
@@ -703,16 +782,21 @@ def cmd_status(args, out):
 
 
 def sync_files(cfg, out, dry_run=False, force=False):
-    """For top-level `apply`: rewrite drifted IP files (staged, not reloaded) so
-    the reload that follows makes them live. No-op until setup created them."""
+    """For top-level `apply`: drop expired entries and rewrite drifted IP files
+    (staged, not reloaded) so the reload that follows makes them live. No-op
+    until setup created them."""
     if not os.path.isfile(env_path("IP_CONF")):
         return None
     now = utcnow()
     entries = load_state()["entries"]
-    _files, changed, _diff = planned_files(entries, now)
-    if not changed:
+    kept, expired = drop_expired(entries, now)
+    if not expired and not planned_files(kept, now)[1]:
         return None
-    return change(cfg, out, entries, "apply", "manual", dry_run=dry_run, force=force,
+
+    def mutate(current):
+        current, gone = drop_expired(current, now)
+        return current, {"expired": gone}
+    return change(cfg, out, mutate, "apply", "manual", dry_run=dry_run, force=force,
                   defer=True, now=now)
 
 

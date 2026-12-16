@@ -140,6 +140,7 @@ cat > "$D/blocked_ips.conf" <<CONF
 
 127.0.0.2/32       1;  # added=2026-09-17T16:00:00Z expires=2099-01-01T00:00:00Z source=wazuh reason=rule 31151 brute force
 198.51.100.0/24    1;  # added=2026-09-17T16:00:00Z source=manual
+192.0.2.99 1;
 CONF
 rm -f "$D/state/ip-state.json"
 "${NGINX[@]}" -s reload; sleep 0.5
@@ -150,6 +151,16 @@ check "still blocked after takeover" "$(code 127.0.0.2)" "000"
 grep -q '^127.0.0.2/32 .*expires=2099-01-01T00:00:00Z source=wazuh reason=rule 31151 brute force' "$D/blocked_ips.conf" \
     && ok "expiry, source and reason survive takeover" || bad "expiry, source and reason survive takeover"
 grep -q '^198.51.100.0/24 ' "$D/blocked_ips.conf" && ok "other entries survive takeover" || bad "other entries survive takeover"
+grep -q '^192.0.2.99/32 ' "$D/blocked_ips.conf" && ok "a bare address (no prefix) survives takeover" || bad "a bare address (no prefix) survives takeover"
+
+printf '\n-- expiry without ip prune --\n'
+run --quiet ip add 192.0.2.50 --ttl 1s; sleep 1.5
+run --quiet prune; check "top-level prune exits 0" "$?" "0"
+grep -q 192.0.2.50 "$D/blocked_ips.conf" && bad "top-level prune drops expired IPs" || ok "top-level prune drops expired IPs"
+run --quiet ip add 192.0.2.51 --ttl 1s; sleep 1.5
+run --quiet apply; check "apply exits 0" "$?" "0"
+grep -q 192.0.2.51 "$D/blocked_ips.conf" && bad "apply drops expired IPs" || ok "apply drops expired IPs"
+run --quiet ip add 192.0.2.52 --ttl 0s 2>/dev/null; check "ttl 0 refused" "$?" "1"
 
 printf '\n-- dry run --\n'
 before=$(grep -v generated: "$D/blocked_ips.conf")

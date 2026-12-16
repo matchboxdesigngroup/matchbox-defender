@@ -133,6 +133,49 @@ class TestRendering(Base):
         self.assertEqual(got["3.234.7.246/32"]["reason"], "rule 31151")
 
 
+class TestReviewFixes(Base):
+    def test_bare_address_entry_is_parsed(self):
+        self.assertIn("203.0.113.9/32", ipblock.parse_entries("203.0.113.9 1;\n"))
+
+    def test_ttl_zero_rejected(self):
+        with self.assertRaises(ToolError):
+            ipblock.check_ttl(0)
+        with mock.patch.object(ipblock, "_dump_for_guards", return_value=""):
+            self.assertEqual(ipblock.block("192.0.2.1", ttl=0, cfg=self.cfg)["status"], "refused")
+
+    def test_ssh_peer_from_who_when_sudo_dropped_env(self):
+        with mock.patch.object(ipblock, "run", return_value=(0, "alice pts/0  2026-12-16 06:00 (198.51.100.7)\n", "")):
+            self.assertEqual(ipblock.ssh_peer(), "198.51.100.7/32")
+
+    def test_ipv4_mapped_peer_is_unwrapped(self):
+        with mock.patch.dict(os.environ, {"SSH_CLIENT": "::ffff:198.51.100.7 5 22"}):
+            self.assertEqual(ipblock.ssh_peer(), "198.51.100.7/32")
+
+    def test_commented_or_unrelated_blocklist_include_does_not_count(self):
+        ip = "include /etc/nginx/snippets/blocklist.conf;"
+        df = "include /etc/nginx/snippets/matchbox-defender.conf;"
+        for line in ("# include /etc/nginx/snippets/blocklist.conf;",
+                     "include /etc/nginx/bots/ua-blocklist.conf;"):
+            text, _ = setup.add_enforcement("server {\n    %s\n}\n" % line, df, ip)
+            self.assertIn("\n        " + ip, text, line)
+
+    def test_concurrent_change_does_not_lose_a_block(self):
+        """A mutate runs on state read under the lock, not a stale snapshot."""
+        ipblock.save_state({"entries": {"192.0.2.1/32": {"added": None, "expires": None,
+                                                        "source": "auto", "reason": ""}}})
+        seen = {}
+
+        def fake_apply(cfg, out, entries, *a, **k):
+            seen.update(entries)
+            return {"reloaded": True}
+        with mock.patch.object(ipblock, "apply_entries", side_effect=fake_apply), \
+                mock.patch.object(ipblock, "require_setup"):
+            ipblock.change(self.cfg, Out(quiet=True),
+                           lambda e: (dict(e, **{"192.0.2.2/32": {"source": "manual"}}), {}),
+                           "add", "manual")
+        self.assertEqual(sorted(seen), ["192.0.2.1/32", "192.0.2.2/32"])
+
+
 class TestState(Base):
     def test_missing_state_recovers_from_the_entries_file(self):
         self.write(os.environ["MATCHBOX_DEFENDER_IP_ENTRIES"], ipblock.render_entries(
@@ -275,7 +318,7 @@ class TestApi(Base):
     def test_block_widens_and_applies(self):
         r = ipblock.block("2001:db8:1:2::abcd", ttl=3600, reason="flood", cfg=self.cfg)
         self.assertEqual((r["status"], r["network"]), ("blocked", "2001:db8:1:2::/64"))
-        entries = self.change_mock.call_args[0][2]
+        entries, _ = self.change_mock.call_args[0][2]({})
         self.assertEqual(entries["2001:db8:1:2::/64"]["source"], "auto")
         self.assertIsNotNone(parse_iso(entries["2001:db8:1:2::/64"]["expires"]))
 

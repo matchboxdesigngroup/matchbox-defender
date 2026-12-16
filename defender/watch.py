@@ -15,7 +15,7 @@ import time
 
 from defender import apply, events, nginxgen
 from defender.accesslog import AccessLogParser, open_log
-from defender.common import EXIT_OK, ToolError, display, env_path, iso, parse_duration, utcnow
+from defender.common import EXIT_OK, Out, ToolError, display, env_path, iso, parse_duration, utcnow
 from defender.config import build_site_map, load_config
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
 from defender.manual import heartbeat_path
@@ -356,6 +356,14 @@ class Watcher:
             return
         if apply.expired_keys(state["blocks"], utcnow()) and now - self.last_apply >= self.cfg.reload_interval:
             self.apply([], now)
+        # IP blocks with a TTL: nginx-blocklist needed a prune timer for this.
+        try:
+            from defender import ipblock
+            result = ipblock.prune(self.cfg, Out(quiet=True), source="auto")
+            if result is not None:
+                log("info", "expired IP blocks removed", count=len(result.get("expired") or []))
+        except ToolError as exc:
+            log("error", "IP prune failed", reason=exc.message)
 
     def reload_config(self):
         try:
