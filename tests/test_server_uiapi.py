@@ -332,6 +332,28 @@ class TestConfig(UiApiBase):
         self.assertTrue(fleet["agents"][0]["managed"])
 
 
+class TestFleet(UiApiBase):
+    def test_list_and_cancel(self):
+        aid, _ = self.enrolled()
+        now = int(time.time())
+        self.db.execute("UPDATE agents SET fleet_mode = 'enforce' WHERE id = ?", (aid,))
+        for ip, expires in (("203.0.113.0/24", now + 3600), ("198.51.100.7", now - 60)):
+            self.db.execute("INSERT INTO fleet_blocks (ip, origin_agent, origin_name, source, "
+                            "created, expires) VALUES (?, ?, 'web-01', 'auto', ?, ?)",
+                            (ip, aid, now - 100, expires))
+        data = self.get("/fleet")
+        self.assertEqual(data["receivers"], [{"id": aid, "name": "web-01", "mode": "enforce"}])
+        self.assertEqual([(b["ip"], b["state"]) for b in data["blocks"]],
+                         [("198.51.100.7", "expired"), ("203.0.113.0/24", "active")])
+        live = data["blocks"][1]["id"]
+        self.assertEqual(self.post("/fleet/%d/cancel" % live), {"changed": True})
+        self.assertEqual(self.post("/fleet/%d/cancel" % live), {"changed": False})
+        self.assertEqual(self.get("/fleet")["blocks"][1]["state"], "cancelled")
+        self.assertEqual(self.c.api("POST", "/fleet/999/cancel").status, 404)
+        self.assertEqual(self.db.scalar("SELECT COUNT(*) FROM audit WHERE action = "
+                                        "'fleet_block_cancelled'"), 1)
+
+
 class TestAudit(UiApiBase):
     def test_filter_and_page(self):
         self.post("/agents/tokens", {"note": "a"}, status=201)

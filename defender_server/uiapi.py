@@ -19,7 +19,7 @@ import math
 from defender.common import display
 from defender.config import ConfigError
 from defender_server import agents as agents_mod
-from defender_server import analytics, auth, commands, configs, events
+from defender_server import analytics, auth, commands, configs, events, fleet
 from defender_server.agents import (MAX_BLOCKS_STORED, TOKEN_TTLS, TOKEN_USES, agent_mode,
                                     agent_state, as_dict, as_list, as_text, get_agent, loads)
 from defender_server.db import audit, now
@@ -503,6 +503,45 @@ def api_agent_override_remove(app, req):
     return ok({"changed": True, "version": version})
 
 
+# ------------------------------------------------------------ fleet blocks
+
+def api_fleet(app, req):
+    at = now()
+    rows = app.db.all("SELECT * FROM fleet_blocks ORDER BY id DESC LIMIT ?", (fleet.PAGE_ROWS,))
+    receivers = app.db.all("SELECT id, name, fleet_mode FROM agents WHERE revoked = 0 "
+                           "AND fleet_mode IS NOT NULL ORDER BY name")
+
+    def state(r):
+        if r["cancelled_by"]:
+            return "cancelled"
+        if r["expires"] is not None and r["expires"] <= at:
+            return "expired"
+        return "active"
+    return ok({
+        "now": at,
+        "receivers": [{"id": r["id"], "name": r["name"], "mode": r["fleet_mode"]}
+                      for r in receivers],
+        "blocks": [{"id": r["id"], "ip": r["ip"], "origin_agent": r["origin_agent"],
+                    "origin_name": r["origin_name"], "source": r["source"],
+                    "reason": r["reason"], "created": r["created"], "expires": r["expires"],
+                    "cancelled_by": r["cancelled_by"], "state": state(r)} for r in rows],
+    })
+
+
+def api_fleet_cancel(app, req):
+    row = app.db.one("SELECT * FROM fleet_blocks WHERE id = ?", (req.params["id"],))
+    if row is None:
+        raise HTTPError(404, "no such fleet block")
+    if row["cancelled_by"]:
+        return ok({"changed": False})
+    app.db.execute("UPDATE fleet_blocks SET cancelled_by = ? WHERE id = ?",
+                   (req.session["username"], row["id"]))
+    audit(app.db, "fleet_block_cancelled", username=req.session["username"],
+          target=row["ip"], detail=json.dumps({"id": row["id"], "from": row["origin_name"]}),
+          ip=req.client_ip)
+    return ok({"changed": True})
+
+
 # ------------------------------------------------------------------ audit
 
 def api_audit(app, req):
@@ -559,4 +598,6 @@ def register(app):
     r.add("POST", p + "/config", api_config_save)
     r.add("GET", p + "/config/versions/<int:id>", api_version)
     r.add("POST", p + "/config/versions/<int:id>/restore", api_version_restore)
+    r.add("GET", p + "/fleet", api_fleet)
+    r.add("POST", p + "/fleet/<int:id>/cancel", api_fleet_cancel)
     r.add("GET", p + "/audit", api_audit)
