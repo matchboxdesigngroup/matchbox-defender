@@ -8,6 +8,7 @@ from cron. It never crashes on a bad line or a failed apply.
 import datetime
 import glob
 import heapq
+import json
 import os
 import signal
 import sys
@@ -172,6 +173,7 @@ class Watcher:
         self.err_files = {}
         self.load_capped = set()    # sites the controller capped (it uncaps only those)
         self.load_base = None       # rate level before the controller raised it
+        self.load_level = None      # the level it raised to
         self.last_tick = 0.0
         self.files = {}
         self.site_map = None
@@ -279,13 +281,53 @@ class Watcher:
         for path in sorted(set(self.err_files) - current):
             if not os.path.exists(path):
                 self.err_files.pop(path).close()
+        self.lctl.count_504 = not self.err_files
 
     # -------------------------------------------------------------- load control
+
+    def load_state_path(self):
+        return os.path.join(apply.state_dir(), "load-state.json")
+
+    def restore_load(self):
+        """What the controller had changed before a restart, so it can still
+        step it back: its caps, the level it set and the one it raised from."""
+        try:
+            with open(self.load_state_path(), encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        self.load_capped = {h for h in raw.get("capped") or [] if isinstance(h, str)}
+        self.load_base = raw.get("base") if isinstance(raw.get("base"), str) else None
+        self.load_level = raw.get("level") if isinstance(raw.get("level"), str) else None
+        for host, stage in (raw.get("stages") or {}).items():
+            if isinstance(host, str) and stage in (1, 2):
+                self.lctl.set_stage(host, stage)
+
+    def save_load(self):
+        if self.observe or self.cfg.load_mode != "enforce":
+            return
+        payload = {"capped": sorted(self.load_capped), "base": self.load_base,
+                   "level": self.load_level, "stages": self.lctl.stages()}
+        try:
+            os.makedirs(apply.state_dir(), exist_ok=True)
+            apply.write_atomic(self.load_state_path(),
+                               json.dumps(payload, indent=2, sort_keys=True) + "\n", follow=False)
+        except (OSError, ToolError) as exc:
+            log("warn", "cannot save load controller state", reason=getattr(exc, "message", exc))
+
+    def refresh_load_names(self):
+        from defender import sitecap
+        primary, aliases, _ = sitecap.nginx_sites(apply.soft_dump())
+        self.lctl.names = (primary, aliases) if primary is not None else None
+        self.lctl.count_504 = not self.err_files
 
     def load_tick(self, now):
         if self.cfg.load_mode == "off":
             return
-        for step in self.lctl.tick(now):
+        steps = self.lctl.tick(now)
+        for step in steps:
             try:
                 self.take_step(step)
             except ToolError as exc:
@@ -293,6 +335,33 @@ class Watcher:
                     reason=exc.message)
                 self.lctl.set_stage(step.host, step.stage - 1 if step.action in ("cap", "level_up")
                                     else step.stage + 1)
+        if steps:
+            self.save_load()
+
+    def stand_down(self):
+        """load.mode went to off: undo everything the controller applied."""
+        from defender import ratelimit, sitecap
+        kw = dict(source="load", reason="load.mode set to off", cfg=self.cfg, out=self.out,
+                  observe=self.observe)
+        for host in sorted(self.load_capped):
+            try:
+                sitecap.change(host, None, **kw)
+            except ToolError as exc:
+                log("error", "cannot remove load cap", host=host, reason=exc.message)
+        if self.load_base and self.load_level and ratelimit.current_level() == self.load_level:
+            try:
+                ratelimit.apply_level(self.load_base, **kw)
+            except ToolError as exc:
+                log("error", "cannot restore rate level", reason=exc.message)
+        self.load_capped, self.load_base, self.load_level = set(), None, None
+        self.lctl.reset()
+        self.clear_load_state()
+
+    def clear_load_state(self):
+        try:
+            os.unlink(self.load_state_path())
+        except OSError:
+            pass
 
     def take_step(self, step):
         """Carry out one LoadStep through sitecap / ratelimit. Each writes its
@@ -307,8 +376,8 @@ class Watcher:
         kw = dict(source="load", reason=reason, cfg=self.cfg, out=self.out, observe=observe)
         if step.action == "cap":
             res = sitecap.change(step.host, sitecap.DEFAULT_RATE, **kw)
-            if res["status"] in ("set", "observe"):
-                self.load_capped.add(step.host)
+            if res["status"] == "set":
+                self.load_capped.add(res.get("host") or step.host)
             elif res["status"] == "circuit_breaker":
                 self.lctl.set_stage(step.host, undo)
             # "unchanged": already capped by hand; the controller leaves it be.
@@ -329,18 +398,22 @@ class Watcher:
                     host=step.host)
                 return
             res = ratelimit.apply_level(target, **kw)
-            if res["status"] in ("set", "observe", "unchanged"):
-                self.load_base = base
-            else:   # pinned by a person, or the breaker
+            if res["status"] == "set":
+                self.load_base, self.load_level = base, target
+            elif res["status"] not in ("observe", "unchanged"):   # pinned, or the breaker
                 self.lctl.set_stage(step.host, undo)
         elif step.action == "level_down":
             if self.lctl.raised() or self.load_base is None:
                 return      # another site still needs it, or the controller never raised it
+            if ratelimit.current_level() != self.load_level:
+                # Someone, or something, moved it since: theirs stands.
+                self.load_base = self.load_level = None
+                return
             res = ratelimit.apply_level(self.load_base, **kw)
             if res["status"] == "circuit_breaker":
                 self.lctl.set_stage(step.host, undo)
                 return
-            self.load_base = None   # done, or pinned: a person's level stands
+            self.load_base = self.load_level = None   # done, or pinned: a person's level stands
 
     def follow_new_files(self, startup=False):
         current = set(self.live_paths())
@@ -551,6 +624,7 @@ class Watcher:
         except ToolError as exc:
             log("error", "config reload failed; keeping the previous config", reason=exc.message)
             return
+        old_mode = self.cfg.load_mode
         self.cfg = cfg
         self.parser = AccessLogParser(cfg.format, cfg.ignore_query)
         self.det.cfg = cfg
@@ -558,7 +632,18 @@ class Watcher:
         self.cdet.reconfigure(cfg)
         self.sdet.reconfigure(cfg)
         self.lctl.reconfigure(cfg)
+        if cfg.load_mode != old_mode:
+            if cfg.load_mode == "off":
+                self.stand_down()
+                for f in self.err_files.values():
+                    f.close()
+                self.err_files = {}
+            elif old_mode == "observe":
+                # Stages reached in observe mode were never applied: start over.
+                self.lctl.reset()
         self.refresh_sites()
+        self.follow_error_logs()
+        self.refresh_load_names()
         events.emit("config_reloaded", source="manual", observe=self.observe)
         log("info", "config reloaded")
 
@@ -581,6 +666,10 @@ class Watcher:
         self.sync_state()
         self.follow_new_files(startup=True)
         self.follow_error_logs()
+        if self.cfg.load_mode != "off":
+            self.refresh_load_names()
+            if self.cfg.load_mode == "enforce" and not self.observe:
+                self.restore_load()
         start = time.time()
         n = self.run_backfill(start)
         self.evictions_at_start = self.det.evictions
@@ -608,6 +697,8 @@ class Watcher:
                 last_glob = now
                 if self.follow_new_files():
                     self.refresh_sites()
+                    if self.cfg.load_mode != "off":
+                        self.refresh_load_names()
                 self.follow_error_logs()
             if now - last_sync >= SYNC_EVERY:
                 last_sync = now

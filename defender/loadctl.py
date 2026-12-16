@@ -71,6 +71,13 @@ class LoadController:
         self.cfg = cfg
         self.max_sites = max_sites
         self.sites = OrderedDict()   # host -> _Site, LRU; escalated sites are never evicted
+        # (first server_names, {alias: first server_name}) from nginx, or None
+        # to take hosts as given. Signals for any other host are dropped: a
+        # forged Host header or a catch-all block is not a site to cap.
+        self.names = None
+        # An upstream timeout is logged twice, as a 504 and as an error log
+        # line. watch turns 504s off while it follows error logs.
+        self.count_504 = True
 
     def reconfigure(self, cfg):
         self.cfg = cfg
@@ -90,7 +97,18 @@ class LoadController:
             self.sites.move_to_end(host)
         return s
 
+    def site(self, host):
+        """The site a host counts toward, or None."""
+        host = (host or "").strip().lower().rstrip(".")
+        if not host:
+            return None
+        if self.names is None:
+            return host
+        primary, aliases = self.names
+        return host if host in primary else aliases.get(host)
+
     def _add(self, host, ts, n=1):
+        host = self.site(host)
         if not host or ts is None:
             return
         s = self._site(host)
@@ -109,21 +127,22 @@ class LoadController:
     def feed(self, rec):
         """An access Record: 499 and 5xx count."""
         if rec.host and rec.time is not None and rec.status is not None \
-                and bad_response(rec.status):
+                and bad_response(rec.status) and (self.count_504 or rec.status != 504):
             self._add(rec.host, rec.time.timestamp())
 
     def feed_error(self, erec):
         """An ErrorRecord: upstream timeouts count, by the server that logged it."""
         if erec is not None and erec.kind in UPSTREAM_KINDS and erec.time is not None:
-            self._add((erec.server or erec.host or "").lower() or None, erec.time.timestamp())
+            self._add(erec.server or erec.host, erec.time.timestamp())
 
     def feed_pressure(self, sp):
         """While a SitePressure signal is live (one load.window), the site's
         rate is at least the trigger: many distinct 404 paths from many
         clients is pressure on its own. The site detector re-signals every
         window while it lasts, so pressure alone can sustain."""
-        if sp.host:
-            s = self._site(sp.host)
+        host = self.site(sp.host)
+        if host:
+            s = self._site(host)
             # + RATE_WINDOW so back-to-back signals leave no gap between them
             s.pressure_until = max(s.pressure_until, sp.at + self.cfg.load_window + RATE_WINDOW)
 
@@ -181,7 +200,14 @@ class LoadController:
         return sorted(h for h, s in self.sites.items() if s.stage >= 2)
 
     def set_stage(self, host, stage):
-        """Undo a step watch could not take, so the next tick may try again."""
+        """Undo a step watch could not take, or restore a stage after a
+        restart, so the next tick carries on from there."""
         if stage == 0 and host not in self.sites:
             return
         self._site(host).stage = stage
+
+    def stages(self):
+        return {h: s.stage for h, s in self.sites.items() if s.stage}
+
+    def reset(self):
+        self.sites.clear()

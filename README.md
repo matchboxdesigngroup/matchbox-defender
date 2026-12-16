@@ -221,7 +221,12 @@ another `sustain`, it raises the server's rate level one step, never past
 `load.max_auto_level` and never over a level a person set (`rate auto`
 hands it back). When the site stays under half the trigger for `load.calm`
 it steps back: the rate level first, after another `calm` the cap. It only
-removes caps it added.
+removes caps it added, and only lowers the level if it is still the one it
+set. Only a host that is a running server block's name counts (aliases count
+toward their block's first name), and while error logs are followed 504s are
+not counted twice. What it changed is kept in `load-state.json`, so a
+restart still steps it back; setting `load.mode = off` and reloading undoes
+it at once.
 
 Each step goes through `rate cap` or `rate set` with source `load`, so it
 writes their events, shares the `rate.max_auto_changes_per_hour` breaker,

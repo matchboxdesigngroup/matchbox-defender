@@ -120,6 +120,21 @@ class TestReplay(unittest.TestCase):
         self.assertEqual(ctl.signals(HOST, T0.timestamp() + 1), 16)   # 4 in 15s = 16/min
         self.assertEqual(ctl.signals(HOST, T0.timestamp() + 16), 0)
 
+    def test_only_known_sites_count_and_aliases_fold_in(self):
+        ctl = LoadController(cfg())
+        ctl.names = ({HOST}, {"www.shop.example": HOST})
+        ctl.feed(rec(0, 500, host="www.shop.example"))
+        ctl.feed(rec(0, 500, host="1.2.3.4"))
+        ctl.feed(rec(0, 500, host="_"))
+        self.assertEqual(list(ctl.sites), [HOST])
+
+    def test_504_not_counted_twice_when_error_logs_are_followed(self):
+        ctl = LoadController(cfg())
+        ctl.count_504 = False
+        ctl.feed(rec(0, 504))
+        ctl.feed(rec(0, 502))
+        self.assertEqual(ctl.signals(HOST, T0.timestamp() + 1), 4)
+
     def test_memory_is_bounded_and_escalated_sites_are_kept(self):
         ctl = LoadController(cfg(), max_sites=10)
         ctl._site("hot.example").stage = 2
@@ -150,7 +165,8 @@ class TestWatchSteps(unittest.TestCase):
         self.w.cfg = cfg(load_mode="enforce")
         self.w.out = mock.Mock()
         self.w.lctl = LoadController(self.w.cfg)
-        self.w.load_capped, self.w.load_base = set(), None
+        self.w.load_capped, self.w.load_base, self.w.load_level = set(), None, None
+        self.w.err_files = {}
         self.level = "normal"
         self.cap = mock.patch("defender.sitecap.change", side_effect=self._cap)
         self.lv = mock.patch("defender.ratelimit.apply_level", side_effect=self._level)
@@ -159,6 +175,7 @@ class TestWatchSteps(unittest.TestCase):
         self.levelled = self.lv.start()
         self.cur.start()
         self.cap_status = "set"
+        self.cap_host = None
         self.level_status = "set"
 
     def tearDown(self):
@@ -167,7 +184,7 @@ class TestWatchSteps(unittest.TestCase):
         self.cur.stop()
 
     def _cap(self, host, rate, **kw):
-        return {"status": self.cap_status}
+        return {"status": self.cap_status, "host": self.cap_host or host}
 
     def _level(self, level, **kw):
         if self.level_status == "set":
@@ -225,6 +242,53 @@ class TestWatchSteps(unittest.TestCase):
         self.levelled.assert_not_called()
         self.step("level_down", 1, "b.example")
         self.assertEqual(self.level, "normal")
+
+    def test_alias_cap_is_remembered_by_the_name_actually_capped(self):
+        self.cap_host = "shop.example"
+        self.step("cap", 1, "www.shop.example")
+        self.assertEqual(self.w.load_capped, {"shop.example"})
+
+    def test_level_moved_by_someone_else_is_not_undone(self):
+        self.step("level_up", 2)
+        self.level = "lockdown"
+        self.levelled.reset_mock()
+        self.step("level_down", 1)
+        self.levelled.assert_not_called()
+        self.assertIsNone(self.w.load_base)
+
+    def test_observe_caps_are_not_remembered(self):
+        self.w.cfg = cfg(load_mode="observe")
+        self.cap_status = "observe"
+        self.step("cap", 1)
+        self.assertEqual(self.w.load_capped, set())
+
+    def test_state_survives_a_restart(self):
+        import tempfile
+        from defender import watch
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"MATCHBOX_DEFENDER_STATE_DIR": d}):
+            self.step("cap", 1)
+            self.step("level_up", 2)
+            self.w.save_load()
+            w2 = watch.Watcher.__new__(watch.Watcher)
+            w2.lctl = LoadController(self.w.cfg)
+            w2.load_capped, w2.load_base, w2.load_level = set(), None, None
+            w2.restore_load()
+            self.assertEqual(w2.load_capped, {HOST})
+            self.assertEqual((w2.load_base, w2.load_level), ("normal", "strict"))
+            self.assertEqual(w2.lctl.stage(HOST), 2)
+
+    def test_stand_down_undoes_everything(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"MATCHBOX_DEFENDER_STATE_DIR": d}):
+            self.step("cap", 1)
+            self.step("level_up", 2)
+            self.capped.reset_mock()
+            self.w.stand_down()
+            self.assertEqual(self.capped.call_args[0][:2], (HOST, None))
+            self.assertEqual(self.level, "normal")
+            self.assertEqual((self.w.load_capped, self.w.lctl.stages()), (set(), {}))
 
     def test_breaker_undoes_the_stage(self):
         self.cap_status = "circuit_breaker"
