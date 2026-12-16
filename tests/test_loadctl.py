@@ -167,6 +167,7 @@ class TestWatchSteps(unittest.TestCase):
         self.w.lctl = LoadController(self.w.cfg)
         self.w.load_capped, self.w.load_base, self.w.load_level = set(), None, None
         self.w.err_files = {}
+        self.w.sync_client_state = mock.Mock()
         self.level = "normal"
         self.cap = mock.patch("defender.sitecap.change", side_effect=self._cap)
         self.lv = mock.patch("defender.ratelimit.apply_level", side_effect=self._level)

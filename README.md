@@ -87,6 +87,10 @@ window = 60s
 dynamic_threshold = 120   ; page requests (not static files) from one client...
 error_threshold = 30      ; ...or 4xx/5xx responses to it, across all sites
 unique_404 = 10           ; ...or 404/410s for this many distinct paths
+deny_threshold = 20       ; error log: "access forbidden by rule" per client...
+deny_window = 120s
+limit_req_threshold = 30  ; ...and "limiting requests" (not site cap zones)
+limit_req_window = 60s
 duration = 1h
 
 [load]
@@ -157,6 +161,15 @@ With `host_from = nginx`, each log is mapped to its site's first
   addresses in `ip.never_block` or the rate whitelist, and ignore 429/444
   responses. A client a guard refuses is not tried again until
   `clients.duration` has passed.
+- `watch` also follows the error logs (`logs.error`) for two signals the
+  access-log counters cannot see: requests refused by a `deny` rule
+  ("access forbidden by rule", `clients.deny_threshold` 20 in 120s) and
+  requests shed by `limit_req` ("limiting requests", `limit_req_threshold`
+  30 in 60s). Over either, the client is blocked like any other client rule
+  (rules `denied` and `limit_req`). Site cap zones (`sitecap*`) never count,
+  since a capped site sheds every visitor's excess, and neither does the
+  rate level's own zone while the level is `strict` or `lockdown`, when
+  ordinary visitors hit it too. `limit_req_dry_run` lines never count.
 - A client that gets 404 or 410 for `clients.unique_404` (10) distinct
   paths in `clients.window` is blocked like any other client rule, so a
   scanner trying random URLs is caught before the error rule. Missing

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Error-log client signals**: `watch` follows `logs.error` and blocks a
+  client refused by a `deny` rule `clients.deny_threshold` (20) times in
+  `deny_window` (120s), or shed by `limit_req` `limit_req_threshold` (30)
+  times in `limit_req_window` (60s). Site cap zones are left out. Same mode,
+  guards and breaker as the other client rules.
+
 - **Probe signatures** (`[signatures]`): block clients on WordPress probes
   the counters miss: `login` (POST wp-login.php/xmlrpc.php, 10 in 30s),
   `fingerprint` (plugin readme.txt, 3 in 120s), `user_enum` (10 in 30s,

@@ -38,6 +38,10 @@ window = 60s
 dynamic_threshold = 120   ; requests for anything but static files
 error_threshold = 30      ; 4xx and 5xx responses
 unique_404 = 10           ; 404/410 responses for distinct paths
+deny_threshold = 20       ; error log "access forbidden by rule" lines...
+deny_window = 120s
+limit_req_threshold = 30  ; ...and "limiting requests" (site cap zones excepted)
+limit_req_window = 60s
 duration = 1h
 ; static = css js png ... ; extensions that never count as dynamic
 
