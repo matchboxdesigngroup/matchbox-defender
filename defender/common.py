@@ -44,6 +44,7 @@ PATH_DEFAULTS = {
     # so a server it manages keeps its zone; its state dir is read once, on
     # takeover, for the level and whitelist.
     "RATE_CONF": "/etc/nginx/conf.d/nginx-ratelimit.conf",
+    "SITECAP_CONF": "/etc/nginx/conf.d/matchbox-defender-sitecap.conf",
     "RATE_LEGACY_STATE_DIR": "/var/lib/nginx-ratelimit",
     "STATE_DIR": "/var/lib/matchbox-defender",
     "LOG_DIR": "/var/log/nginx",
