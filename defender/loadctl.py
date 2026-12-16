@@ -3,7 +3,8 @@
 A distributed flood of real pages, or one that stays under every per-path and
 per-client threshold, still saturates PHP. What it cannot hide is the result:
 clients giving up (499), errors (5xx), upstream timeouts in the error log, and
-site_pressure signals from the site detector.
+site_pressure signals from the site detector, and PHP-FPM reaching
+pm.max_children (or "seems busy") in its own log.
 
 Per site, LoadController measures those signals as a per-minute rate over the
 last RATE_WINDOW (15s), so a short spike does not linger in the measure for a
@@ -30,6 +31,9 @@ from dataclasses import dataclass
 DEFAULT_MAX_SITES = 10_000
 UPSTREAM_KINDS = ("upstream_timeout",)
 RATE_WINDOW = 15
+# FPM logs "reached pm.max_children" once per episode (again only after the
+# pool has had an idle child), so one warning stands for a while: long enough
+# to cap the site and raise the level if nothing else clears it.
 
 
 @dataclass
@@ -50,11 +54,12 @@ class LoadStep:
 
 
 class _Site:
-    __slots__ = ("hits", "stage", "over_since", "calm_since", "pressure_until")
+    __slots__ = ("hits", "stage", "over_since", "calm_since", "pressure_until", "busy_at")
 
     def __init__(self):
         self.hits = deque()        # (second, count), oldest first
         self.pressure_until = 0.0
+        self.busy_at = None
         self.stage = 0
         self.over_since = None
         self.calm_since = None
@@ -78,6 +83,7 @@ class LoadController:
         # An upstream timeout is logged twice, as a 504 and as an error log
         # line. watch turns 504s off while it follows error logs.
         self.count_504 = True
+        self.traffic = OrderedDict()   # site -> deque of (second, requests), LRU
 
     def reconfigure(self, cfg):
         self.cfg = cfg
@@ -125,10 +131,39 @@ class LoadController:
             s.hits.popleft()
 
     def feed(self, rec):
-        """An access Record: 499 and 5xx count."""
-        if rec.host and rec.time is not None and rec.status is not None \
-                and bad_response(rec.status) and (self.count_504 or rec.status != 504):
-            self._add(rec.host, rec.time.timestamp())
+        """An access Record: 499 and 5xx count. Every request also counts
+        toward the site's traffic, which picks the site a shared FPM pool's
+        saturation belongs to."""
+        if not rec.host or rec.time is None:
+            return
+        ts = rec.time.timestamp()
+        host = self.site(rec.host)
+        if host:
+            q = self.traffic.get(host)
+            if q is None:
+                q = self.traffic[host] = deque()
+                if len(self.traffic) > self.max_sites:
+                    self.traffic.popitem(last=False)
+            sec = int(ts)
+            if q and q[-1][0] == sec:
+                q[-1] = (sec, q[-1][1] + 1)
+            else:
+                q.append((sec, 1))
+            while q and q[0][0] <= ts - RATE_WINDOW:
+                q.popleft()
+        if rec.status is not None and bad_response(rec.status) \
+                and (self.count_504 or rec.status != 504):
+            self._add(rec.host, ts)
+
+    def busiest(self, hosts, now):
+        """Of `hosts`, the one(s) with the most requests in the last
+        RATE_WINDOW, or [] when none had any."""
+        counts = {}
+        for h in hosts:
+            q = self.traffic.get(h)
+            counts[h] = sum(n for s, n in q if s > now - RATE_WINDOW - 1) if q else 0
+        top = max(counts.values(), default=0)
+        return sorted(h for h, n in counts.items() if n == top) if top else []
 
     def feed_error(self, erec):
         """An ErrorRecord: upstream timeouts count, by the server that logged it."""
@@ -145,6 +180,33 @@ class LoadController:
             s = self._site(host)
             # + RATE_WINDOW so back-to-back signals leave no gap between them
             s.pressure_until = max(s.pressure_until, sp.at + self.cfg.load_window + RATE_WINDOW)
+
+    def fpm_hold(self):
+        return 2 * self.cfg.load_sustain + RATE_WINDOW
+
+    def feed_fpm(self, event):
+        """A PHP-FPM warning. A pool named after its site counts for that
+        site; a shared pool (www, or a name matching no site) for the busiest
+        site it serves right now, not every site. Reaching pm.max_children
+        holds the site at the trigger for fpm_hold(); "seems busy" adds at
+        most half a trigger's worth per RATE_WINDOW, enough to keep a site
+        from counting as calm but never to escalate alone. Needs the site
+        names from nginx: without them the event is dropped."""
+        from defender.fpmlog import sites_for_pool
+        if event is None or self.names is None or not self.names[0]:
+            return
+        known = self.names[0]
+        ts = event.time.timestamp()
+        hosts = sites_for_pool(event.pool, known)
+        if len(hosts) > 1:
+            hosts = self.busiest(hosts, ts)
+        for host in hosts:
+            s = self._site(host)
+            if event.kind == "max_children":
+                s.pressure_until = max(s.pressure_until, ts + self.fpm_hold())
+            elif s.busy_at is None or ts - s.busy_at >= RATE_WINDOW:
+                s.busy_at = ts
+                self._add(host, ts, max(1, self.cfg.load_trigger * RATE_WINDOW // 120))
 
     def signals(self, host, now):
         """Bad responses per minute, measured over the last RATE_WINDOW."""

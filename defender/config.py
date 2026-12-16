@@ -98,6 +98,7 @@ DEFAULTS = {
     "logs": {
         "access": "/var/log/spinupwp/*/access.log",
         "error": "/var/log/spinupwp/*/error.log",
+        "fpm": "/var/log/php*-fpm.log",
         "format": "combined",
         "host_from": "nginx",
         "host_regex": r"^(?P<host>.+?)[.-]access\.log$",
@@ -174,6 +175,7 @@ class Config:
     rate_max_auto_changes_per_hour: int = 6
     access: tuple = ()
     error: tuple = ()
+    fpm: tuple = ()
     format: str = "combined"
     host_from: str = "nginx"
     host_regex: str = DEFAULTS["logs"]["host_regex"]
@@ -184,6 +186,11 @@ class Config:
     def access_logs(self):
         """Access log files on disk matching the configured globs, sorted."""
         return sorted({p for g in self.access for p in glob.glob(g)
+                       if not p.endswith((".1", ".gz")) and os.path.isfile(p)})
+
+    def fpm_logs(self):
+        """PHP-FPM log files on disk matching logs.fpm, sorted."""
+        return sorted({p for g in self.fpm for p in glob.glob(g)
                        if not p.endswith((".1", ".gz")) and os.path.isfile(p)})
 
     def error_logs(self):
@@ -270,6 +277,7 @@ class Config:
             },
             "logs": {
                 "access": " ".join(self.access), "error": " ".join(self.error),
+                "fpm": " ".join(self.fpm),
                 "format": self.format, "host_from": self.host_from,
                 "host_regex": self.host_regex,
             },
@@ -483,6 +491,7 @@ def parse_config(text, source="<config>"):
                                             raw["rate"]["max_auto_changes_per_hour"], 1),
         access=tuple(logs["access"].split()),
         error=tuple(logs["error"].split()),
+        fpm=tuple(logs["fpm"].split()),
         format=logs["format"],
         host_from=host_from,
         host_regex=logs["host_regex"],
