@@ -46,6 +46,10 @@ DEFAULTS = {
         "v6_prefix": "64",
         "max_new_per_minute": "30",
     },
+    "rate": {
+        # Circuit breaker for automatic level changes; manual ones never count.
+        "max_auto_changes_per_hour": "6",
+    },
     "logs": {
         "access": "/var/log/spinupwp/*/access.log",
         "error": "/var/log/spinupwp/*/error.log",
@@ -95,6 +99,7 @@ class Config:
     ip_never_block: tuple = ()
     ip_v6_prefix: int = 64
     ip_max_new_per_minute: int = 30
+    rate_max_auto_changes_per_hour: int = 6
     access: tuple = ()
     error: tuple = ()
     format: str = "combined"
@@ -135,6 +140,9 @@ class Config:
                 "never_block": " ".join(map(str, self.ip_never_block)),
                 "v6_prefix": self.ip_v6_prefix,
                 "max_new_per_minute": self.ip_max_new_per_minute,
+            },
+            "rate": {
+                "max_auto_changes_per_hour": self.rate_max_auto_changes_per_hour,
             },
             "logs": {
                 "access": " ".join(self.access), "error": " ".join(self.error),
@@ -286,6 +294,8 @@ def parse_config(text, source="<config>"):
         ip_never_block=_networks(errors, "ip.never_block", ipc["never_block"]),
         ip_v6_prefix=v6_prefix,
         ip_max_new_per_minute=_int(errors, "ip.max_new_per_minute", ipc["max_new_per_minute"], 1),
+        rate_max_auto_changes_per_hour=_int(errors, "rate.max_auto_changes_per_hour",
+                                            raw["rate"]["max_auto_changes_per_hour"], 1),
         access=tuple(logs["access"].split()),
         error=tuple(logs["error"].split()),
         format=logs["format"],

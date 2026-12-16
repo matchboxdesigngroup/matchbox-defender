@@ -14,7 +14,8 @@ path itself for a set time, so PHP is never touched. Python 3.10+, standard
 library only.
 
 V2 has started: nginx-blocklist is now built in as `matchbox-defender ip`,
-which blocks client addresses with `444` on every site of the server.
+which blocks client addresses with `444` on every site of the server, and
+ratectl as `matchbox-defender rate`, which rate limits every site by level.
 
 ## Install
 
@@ -80,6 +81,9 @@ never_block = 127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::
 v6_prefix = 64            ; automatic IPv6 blocks cover the client's whole /64
 max_new_per_minute = 30   ; circuit breaker for automatic IP blocks
 
+[rate]
+max_auto_changes_per_hour = 6   ; circuit breaker for automatic level changes
+
 [logs]
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log
@@ -107,6 +111,9 @@ With `host_from = nginx`, each log is mapped to its site's first
   or a `set_real_ip_from` proxy (blocking a proxy blocks everyone behind it),
   and anything looser than /24 (IPv4) or /48 (IPv6). `check` re-runs these
   guards on the current list.
+- A manual `rate set` (or `up`, `down`, `off`) pins the level: automatic
+  changes leave it alone until `rate auto`. Automatic level changes stop
+  after `rate.max_auto_changes_per_hour` in an hour.
 - In each server block the IP blocklist's include comes first and defender's
   path include after it, so blocked clients get 444 before anything else.
 
@@ -121,12 +128,43 @@ With `host_from = nginx`, each log is mapped to its site's first
 | `/etc/nginx/conf.d/blocklist.conf` | http | `geo $bad_client { default 0; include ...; }` |
 | `/etc/nginx/blocked_ips.conf` | inside the geo | one `1.2.3.4/32 1;` line per blocked network |
 | `/etc/nginx/snippets/blocklist.conf` | server | `if ($bad_client) { return 444; }` |
+| `/etc/nginx/conf.d/nginx-ratelimit.conf` | http | whitelist `geo`, `$rl_key` `map`, `limit_req_zone`, `limit_req` |
 
 The IP files keep nginx-blocklist's paths, variable and format, so a server
 it already wired keeps blocking unchanged. When defender has no IP state of
 its own yet, it reads the existing list, including each entry's expiry,
 source and reason, from `/etc/nginx/blocked_ips.conf`. If `$bad_client` is
 declared somewhere else, `setup` leaves IP blocking alone and says so.
+
+### Rate limit levels
+
+`rate` writes one file, created by the first `rate set`. Its `limit_req`
+sits in http context, so it applies to every site.
+
+| Level | rate | burst | nodelay | Intent |
+|-------|------|-------|---------|--------|
+| `off` | - | - | - | zone declared, no `limit_req` |
+| `relaxed` | 30r/s | 60 | yes | barely-there backstop |
+| `normal` | 10r/s | 20 | yes | default steady state |
+| `strict` | 3r/s | 10 | yes | elevated pressure |
+| `lockdown` | 1r/s | 2 | no | queue rather than reject; last resort |
+
+The file is byte-for-byte what ratectl's `nginx-ratelimit` writes, at the
+same path, so a server it manages keeps limiting. When defender has no rate
+state yet it takes the level and whitelist from
+`/var/lib/nginx-ratelimit/state.json`, or failing that from the file itself,
+and pins that level (a person chose it). Remove the standalone tool once
+defender has taken over, so two tools do not write the same file.
+
+The zone's name, size and key never change. nginx refuses a reload that
+changes a zone's key, and `nginx -t` cannot see that, because a fresh process
+has no earlier zone to compare with. Whitelist changes go through the `geo`
+and `map` (`$rl_key`), so the key stays the same. `nginx -s reload` exits 0
+even when the running nginx then refuses the new config, so after each
+reload `rate` also looks for an `[emerg]` in the error log. If it finds one,
+it restores the previous file and fails, rather than leaving a file on disk
+that nginx is not running. `off` keeps the zone declared, so clients' state
+survives a trip through `off`.
 
 ## Commands
 
@@ -144,9 +182,16 @@ declared somewhere else, `setup` leaves IP blocking alone and says so.
 | `ip add IP\|CIDR... [--ttl] [--reason] [--defer]` | block client addresses with 444 on every site |
 | `ip remove IP\|CIDR...`, `ip list [--expired]`, `ip test IP` | unblock and inspect |
 | `ip status`, `ip prune`, `ip flush --yes` | IP list maintenance (`apply` makes `--defer` changes live) |
+| `rate status`, `rate levels` | current level, control and whitelist; the level table |
+| `rate set LEVEL`, `rate up`, `rate down`, `rate off` | change the level (pins it) |
+| `rate allow CIDR`, `rate deny CIDR` | exempt a network from rate limiting, or stop exempting it |
+| `rate auto` | unpin, so automatic changes may move the level |
 | `agent enroll URL TOKEN`, `agent run`, `agent status` | report to the fleet dashboard |
 
-Global flags: `--dry-run --quiet --json --force --config PATH`.
+Global flags: `--dry-run --quiet --json --force --config PATH`. `rate`
+changes also take `--reason` and `--observe` (log the event, change
+nothing). For `rate`, `--force` skips the minimum reload interval
+(`block.reload_interval`, shared by every change).
 
 Exit codes: 0 ok, 1 usage error or refused, 2 nginx validation failed and
 rolled back, 3 not root, 4 nginx missing or not wired.

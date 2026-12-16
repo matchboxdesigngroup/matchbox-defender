@@ -12,11 +12,14 @@ from defender import __version__
 from defender.common import env_path, iso, utcnow
 
 EVENTS = ("block", "unblock", "expire", "suppressed", "circuit_breaker",
-          "apply_failed", "config_reloaded", "ip_block", "ip_unblock", "ip_expire")
+          "apply_failed", "config_reloaded", "ip_block", "ip_unblock", "ip_expire",
+          "rate_level", "rate_allow", "rate_deny", "rate_auto")
 FIELDS = ("ts", "event", "host", "path", "hits", "clients", "window", "duration",
           "source", "reason", "observe", "defender_version")
 # IP block events (ip_*, and suppressed/circuit_breaker from ipblock) also
-# carry "ip": the blocked network as CIDR.
+# carry "ip": the blocked network as CIDR. Rate events carry "level" (and
+# rate_level, plus suppressed/circuit_breaker from ratelimit, "previous_level");
+# rate_allow/rate_deny carry "ip".
 PIPE_BUF = 4096
 
 

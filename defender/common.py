@@ -40,6 +40,11 @@ PATH_DEFAULTS = {
     "IP_CONF": "/etc/nginx/conf.d/blocklist.conf",
     "IP_ENTRIES": "/etc/nginx/blocked_ips.conf",
     "IP_SNIPPET": "/etc/nginx/snippets/blocklist.conf",
+    # Rate limit levels. Same file as the standalone nginx-ratelimit (ratectl),
+    # so a server it manages keeps its zone; its state dir is read once, on
+    # takeover, for the level and whitelist.
+    "RATE_CONF": "/etc/nginx/conf.d/nginx-ratelimit.conf",
+    "RATE_LEGACY_STATE_DIR": "/var/lib/nginx-ratelimit",
     "STATE_DIR": "/var/lib/matchbox-defender",
     "LOG_DIR": "/var/log/nginx",
     "EVENT_LOG": "/var/log/matchbox-defender/events.log",

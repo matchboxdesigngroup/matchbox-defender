@@ -13,6 +13,9 @@ near miss (`suppressed`), circuit-breaker trip and failed apply.
 | 100705 | 3 | `suppressed` (near miss) |
 | 100706 | 5 | `ip_block` (a client address blocked with 444 on every site) |
 | 100707 | 3 | `ip_unblock`, `ip_expire` |
+| 100708 | 5 | `rate_level` (rate limit level changed) |
+| 100709 | 10 | `rate_level` to `lockdown` |
+| 100710 | 3 | `rate_allow`, `rate_deny`, `rate_auto` |
 
 ## Install
 
