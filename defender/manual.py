@@ -9,7 +9,7 @@ import datetime
 import os
 import re
 
-from defender import apply, ipblock, nginxgen
+from defender import apply, ipblock, nginxgen, ratelimit
 from defender.accesslog import normalise_host, normalise_path
 from defender.common import (EXIT_OK, EXIT_USAGE, ToolError, env_path, human_duration,
                              iso, parse_duration, parse_iso, utcnow)
@@ -244,6 +244,7 @@ def cmd_status(args, out):
         "pins": pins_active(state, now),
         "watch_heartbeat": heartbeat,
         "ip": ipblock.status(now),
+        "rate": ratelimit.status(now),
     }
     out.emit(result)
     out.say("%s blocked across %s." % (_plural(len(in_state), "path"), _plural(len(per_host), "site")))
@@ -262,6 +263,10 @@ def cmd_status(args, out):
     ip = result["ip"]
     out.say("ip blocks:     %s%s" % (_plural(ip["count"], "network"),
                                      "; " + ip["drift"] if ip["drift"] else ""))
+    rate = result["rate"]
+    out.say("rate limit:    %s%s%s" % (ratelimit.describe(rate),
+                                       ", pinned" if rate["pinned"] else "",
+                                       "; " + rate["drift"] if rate["drift"] else ""))
     out.say("watch:         %s" % ("last heartbeat %s (%s ago)" % (
         heartbeat["at"], human_duration(heartbeat["age_seconds"])) if heartbeat else "not running"))
     return EXIT_OK

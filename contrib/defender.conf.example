@@ -29,6 +29,10 @@ never_block = 127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::
 v6_prefix = 64            ; automatic IPv6 blocks cover the client's whole /64
 max_new_per_minute = 30   ; circuit breaker for automatic IP blocks
 
+[rate]
+; circuit breaker for automatic level changes (manual ones never count)
+max_auto_changes_per_hour = 6
+
 [logs]
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log

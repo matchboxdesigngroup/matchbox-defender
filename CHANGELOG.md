@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **`matchbox-defender rate`** (`status`, `levels`, `set`, `up`, `down`,
+  `off`, `allow`, `deny`, `auto`): ratectl's rate limit levels, built in.
+  Same file (`conf.d/nginx-ratelimit.conf`), zone and `$rl_key` key as the
+  standalone `nginx-ratelimit`, so a server it manages keeps its level and
+  whitelist; they are read from its state on takeover. Changes share
+  defender's validate, verify, reload and rollback path, lock and reload
+  throttle (`block.reload_interval`; ratectl's `--reload-interval` flag is
+  gone).
+- A reload that the running nginx refuses after `nginx -t` passed (a changed
+  zone key) is now detected from the master's error log: the previous file
+  is restored and the command exits 2. `nginx -s reload` exits 0 in that
+  case, so ratectl's exit-status check alone missed it. A reload that exits
+  non-zero also restores the previous file, so disk, state and the running
+  nginx never disagree about the level.
+- A manual level change pins the level until `rate auto`; automatic changes
+  stop after `rate.max_auto_changes_per_hour` (new `[rate]` config, default
+  6). Python API `ratelimit.set_level(level, source, reason)` returns the
+  previous level; `ratelimit.apply_level` returns the full result.
+- `rate allow` refuses anything looser than /24 (IPv4) or /48 (IPv6)
+  without `--force`, as `ip add` does, and says when host bits were dropped.
+- `setup` adds the conf.d include for the rate file too. `check` reports
+  whether nginx reads it, a duplicate `perip` zone and a missing `limit_req`
+  module (warnings until `rate` is used), 429s in the last hour from the
+  access logs, and zone headroom (about 8000 client states per MB). `status` (and so the dashboard agent) includes the rate level.
+- New events `rate_level` (with `level` and `previous_level`), `rate_allow`,
+  `rate_deny`, `rate_auto`, and Wazuh rules 100708 to 100710 (100709 fires at
+  level 10 for `lockdown`).
+- Fix (from ratectl): delayed requests at `lockdown` are counted from the
+  error log when its level shows them; the pattern only matched rejections.
+
 - **`matchbox-defender ip`** (`add`, `remove`, `list`, `test`, `status`,
   `prune`, `flush`): nginx-blocklist's per-client blocks, built in. Blocked
   addresses get 444 on every site. Same nginx files and `$bad_client`

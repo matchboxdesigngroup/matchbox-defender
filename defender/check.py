@@ -9,7 +9,7 @@ import os
 import re
 import time
 
-from defender import apply, ipblock, nginxgen
+from defender import apply, ipblock, nginxgen, ratelimit
 from defender.accesslog import AccessLogParser
 from defender.common import EXIT_OK, EXIT_VALIDATION, ToolError, env_path, nginx_cmd, run
 from defender.config import ConfigError, build_site_map, load_config
@@ -106,6 +106,7 @@ def run_checks(args):
             add("fail", "enforcement", "no http server blocks found in the running config")
 
     _check_ip(cfg, dump, add, details)
+    ratelimit.check_findings(cfg, dump, add, details)
 
     # Logs: a format mismatch or unreadable log means the detector sees nothing.
     state = apply.load_state()

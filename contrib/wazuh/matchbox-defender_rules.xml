@@ -50,4 +50,24 @@
     <description>matchbox-defender: $(event) $(ip) ($(source)).</description>
   </rule>
 
+  <rule id="100708" level="5">
+    <if_sid>100700</if_sid>
+    <field name="event">^rate_level$</field>
+    <description>matchbox-defender rate limit level $(previous_level) -> $(level) (source $(source)): $(reason).</description>
+    <group>web,</group>
+  </rule>
+
+  <rule id="100709" level="10">
+    <if_sid>100708</if_sid>
+    <field name="level">^lockdown$</field>
+    <description>matchbox-defender rate limit in lockdown (source $(source)): $(reason).</description>
+    <group>web,attack,</group>
+  </rule>
+
+  <rule id="100710" level="3">
+    <if_sid>100700</if_sid>
+    <field name="event">^rate_allow$|^rate_deny$|^rate_auto$</field>
+    <description>matchbox-defender: $(event) $(ip) ($(source)).</description>
+  </rule>
+
 </group>

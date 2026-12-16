@@ -34,5 +34,10 @@ matchbox-defender ip list
 matchbox-defender ip remove 127.0.0.1
 sleep 1
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/)" = 200 ]
+# Rate limit levels: strict on the stock site, then back off.
+matchbox-defender rate set strict --reason smoke
+matchbox-defender rate status
+grep -q 'limit_req zone=perip burst=10 nodelay;' /etc/nginx/conf.d/nginx-ratelimit.conf
+matchbox-defender rate off
 echo "smoke install: ok"
 tests/smoke_dashboard.sh

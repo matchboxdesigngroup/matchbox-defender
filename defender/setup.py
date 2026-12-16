@@ -13,7 +13,7 @@ import difflib
 import os
 import re
 
-from defender import apply, ipblock, nginxgen
+from defender import apply, ipblock, nginxgen, ratelimit
 from defender.common import (EXIT_NO_NGINX, EXIT_OK, EXIT_USAGE, EXIT_VALIDATION,
                              ToolError, env_path, iso, nginx_args, nginx_cmd, run, utcnow)
 from defender.nginxconf import glob_match, resolve, split_dump
@@ -227,7 +227,9 @@ def cmd_setup(args, out):
         notes.setdefault(path, []).append(note)
 
     main_conf = main_config_path(dump)
-    targets = [map_conf] + ([ip_conf] if not foreign else [])
+    # The rate limit file is written by `rate set`, not here, but it lives in
+    # conf.d too and is inert unless nginx reads that directory.
+    targets = [map_conf] + ([ip_conf] if not foreign else []) + [ratelimit.conf_path()]
     staged_includes = set()
     for target in targets:
         if apply.config_was_read(dump, target) or include_covers(dump, target, prefix):
