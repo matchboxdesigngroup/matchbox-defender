@@ -25,5 +25,14 @@ matchbox-defender check || true          # no watch daemon here: WARN/FAIL expec
 matchbox-defender unblock _ /index.nginx-debian.html
 sleep 1
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/index.nginx-debian.html)" = 200 ]
+# IP blocks: loopback is guarded, so --force; a blocked client gets 444 (curl: 000).
+matchbox-defender ip add 127.0.0.1 && { echo "expected loopback to be refused"; exit 1; }
+matchbox-defender ip add 127.0.0.1 --force --reason smoke
+sleep 1
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/)" = 000 ] || { echo "expected 444 for a blocked client"; exit 1; }
+matchbox-defender ip list
+matchbox-defender ip remove 127.0.0.1
+sleep 1
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/)" = 200 ]
 echo "smoke install: ok"
 tests/smoke_dashboard.sh

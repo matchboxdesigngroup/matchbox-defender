@@ -64,6 +64,9 @@ export MATCHBOX_DEFENDER_MAP_CONF="$D/conf.d/matchbox-defender.conf"
 export MATCHBOX_DEFENDER_ENTRIES="$D/matchbox-defender-paths.conf"
 export MATCHBOX_DEFENDER_HASH_CONF="$D/matchbox-defender-hash.conf"
 export MATCHBOX_DEFENDER_SNIPPET="$D/snippets/matchbox-defender.conf"
+export MATCHBOX_DEFENDER_IP_CONF="$D/conf.d/blocklist.conf"
+export MATCHBOX_DEFENDER_IP_ENTRIES="$D/blocked_ips.conf"
+export MATCHBOX_DEFENDER_IP_SNIPPET="$D/snippets/blocklist.conf"
 export MATCHBOX_DEFENDER_STATE_DIR="$D/state"
 export MATCHBOX_DEFENDER_NGINX_ARGS="-c $D/nginx.conf -p $D -e $D/error.log"
 export MATCHBOX_DEFENDER_SKIP_ROOT_CHECK=1
@@ -180,4 +183,5 @@ grep -q new-path "$D/matchbox-defender-paths.conf" && bad "nothing changed" || o
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 "$ROOT/tests/it_setup.sh"; setup_rc=$?
 "$ROOT/tests/it_watch.sh"; watch_rc=$?
-[ "$fail" -eq 0 ] && [ "$setup_rc" -eq 0 ] && [ "$watch_rc" -eq 0 ]
+"$ROOT/tests/it_ip.sh"; ip_rc=$?
+[ "$fail" -eq 0 ] && [ "$setup_rc" -eq 0 ] && [ "$watch_rc" -eq 0 ] && [ "$ip_rc" -eq 0 ]

@@ -9,7 +9,7 @@ import datetime
 import os
 import re
 
-from defender import apply, nginxgen
+from defender import apply, ipblock, nginxgen
 from defender.accesslog import normalise_host, normalise_path
 from defender.common import (EXIT_OK, EXIT_USAGE, ToolError, env_path, human_duration,
                              iso, parse_duration, parse_iso, utcnow)
@@ -190,6 +190,10 @@ def cmd_prune(args, out):
     cfg = load_config(args)
     result = apply.apply_blocks(cfg, out, dry_run=args.dry_run, force=args.force, action="prune",
                                 source=_source(args))
+    ip_result = ipblock.prune(cfg, out, dry_run=args.dry_run, force=args.force,
+                              source=_source(args))
+    if ip_result is not None:
+        result["ip"] = ip_result
     _report(out, result, "Pruned %s" % _plural(len(result["expired"]), "expired path"))
     return EXIT_OK
 
@@ -239,6 +243,7 @@ def cmd_status(args, out):
         "enforcement_present": apply.enforcement_present(dump),
         "pins": pins_active(state, now),
         "watch_heartbeat": heartbeat,
+        "ip": ipblock.status(now),
     }
     out.emit(result)
     out.say("%s blocked across %s." % (_plural(len(in_state), "path"), _plural(len(per_host), "site")))
@@ -254,6 +259,9 @@ def cmd_status(args, out):
     reads = result["nginx_reads"]
     out.say("nginx reads:   map=%s paths=%s enforcement=%s" % (
         reads["map"], reads["paths"], result["enforcement_present"]))
+    ip = result["ip"]
+    out.say("ip blocks:     %s%s" % (_plural(ip["count"], "network"),
+                                     "; " + ip["drift"] if ip["drift"] else ""))
     out.say("watch:         %s" % ("last heartbeat %s (%s ago)" % (
         heartbeat["at"], human_duration(heartbeat["age_seconds"])) if heartbeat else "not running"))
     return EXIT_OK

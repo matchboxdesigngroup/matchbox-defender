@@ -7,6 +7,7 @@ take a `Config` object, never a path. All defaults live in DEFAULTS below.
 import configparser
 import fnmatch
 import glob
+import ipaddress
 import os
 import re
 from dataclasses import dataclass, field
@@ -37,6 +38,14 @@ DEFAULTS = {
         "never_block": "/ /wp-admin/* /wp-login.php /wp-json/* /xmlrpc.php "
                        "/robots.txt /favicon.ico /.well-known/*",
     },
+    "ip": {
+        # Refused without --force, on top of this host's own addresses, the
+        # SSH peer and every set_real_ip_from proxy (always protected).
+        "never_block": "127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 "
+                       "192.168.0.0/16 fc00::/7",
+        "v6_prefix": "64",
+        "max_new_per_minute": "30",
+    },
     "logs": {
         "access": "/var/log/spinupwp/*/access.log",
         "error": "/var/log/spinupwp/*/error.log",
@@ -47,6 +56,7 @@ DEFAULTS = {
 }
 
 ALLOWED_RESPONSES = (403, 404, 410, 444)
+BROAD_V6_PREFIX = 48  # ip.v6_prefix may not widen an IPv6 block past this
 COUNT_499_MODES = ("off", "conditional")
 HOST_FROM_FIXED = ("nginx", "filename")
 
@@ -82,6 +92,9 @@ class Config:
     recent_success_window: int = 3600
     state_change_after: int = 5
     never_block: tuple = field(default_factory=tuple)
+    ip_never_block: tuple = ()
+    ip_v6_prefix: int = 64
+    ip_max_new_per_minute: int = 30
     access: tuple = ()
     error: tuple = ()
     format: str = "combined"
@@ -117,6 +130,11 @@ class Config:
                 "recent_success_window": d(self.recent_success_window),
                 "state_change_after": self.state_change_after,
                 "never_block": " ".join(map(str, self.never_block)),
+            },
+            "ip": {
+                "never_block": " ".join(map(str, self.ip_never_block)),
+                "v6_prefix": self.ip_v6_prefix,
+                "max_new_per_minute": self.ip_max_new_per_minute,
             },
             "logs": {
                 "access": " ".join(self.access), "error": " ".join(self.error),
@@ -168,6 +186,16 @@ def _never_block(errors, value):
     return tuple(entries)
 
 
+def _networks(errors, key, value):
+    nets = []
+    for item in value.split():
+        try:
+            nets.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            errors.append("%s: %r is not an IP address or CIDR" % (key, item))
+    return tuple(nets)
+
+
 def parse_config(text, source="<config>"):
     """Parse config file text into a Config. Raises ConfigError listing every problem."""
     parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=(";",),
@@ -191,6 +219,10 @@ def parse_config(text, source="<config>"):
                 raw[section][key] = value.strip()
 
     det, blk, grd, logs = raw["detect"], raw["block"], raw["guards"], raw["logs"]
+    ipc = raw["ip"]
+    v6_prefix = _int(errors, "ip.v6_prefix", ipc["v6_prefix"], BROAD_V6_PREFIX)
+    if v6_prefix is not None and v6_prefix > 128:
+        errors.append("ip.v6_prefix: must be at most 128, got %d" % v6_prefix)
     statuses = []
     for tok in det["statuses"].split():
         n = _int(errors, "detect.statuses", tok, 0)
@@ -251,6 +283,9 @@ def parse_config(text, source="<config>"):
                                         grd["recent_success_window"]),
         state_change_after=_int(errors, "guards.state_change_after", grd["state_change_after"], 1),
         never_block=_never_block(errors, grd["never_block"]),
+        ip_never_block=_networks(errors, "ip.never_block", ipc["never_block"]),
+        ip_v6_prefix=v6_prefix,
+        ip_max_new_per_minute=_int(errors, "ip.max_new_per_minute", ipc["max_new_per_minute"], 1),
         access=tuple(logs["access"].split()),
         error=tuple(logs["error"].split()),
         format=logs["format"],

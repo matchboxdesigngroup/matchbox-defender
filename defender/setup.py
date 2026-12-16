@@ -13,7 +13,7 @@ import difflib
 import os
 import re
 
-from defender import apply, nginxgen
+from defender import apply, ipblock, nginxgen
 from defender.common import (EXIT_NO_NGINX, EXIT_OK, EXIT_USAGE, EXIT_VALIDATION,
                              ToolError, env_path, iso, nginx_args, nginx_cmd, run, utcnow)
 from defender.nginxconf import glob_match, resolve, split_dump
@@ -137,18 +137,28 @@ def stream_config_files(dump_text, prefix):
     return {path for path, _ in sections if any(glob_match(path, p) for p in patterns)}
 
 
-def add_enforcement(text, snippet_line):
-    """Insert the snippet include into every http server block lacking it.
-    -> (new text, number of blocks changed)."""
+def add_enforcement(text, snippet_line, ip_line=None):
+    """Insert the snippet includes into every http server block lacking them:
+    the IP blocklist's first (blocked clients get 444 before anything else),
+    then defender's path snippet. -> (new text, number of blocks changed)."""
+    ip_re = BLOCKLIST_INCLUDE_RE
+    if ip_line:
+        # Only an active include of this snippet (or nginx-blocklist's stock
+        # path) counts: not a commented-out line, not some ua-blocklist.conf.
+        ip_re = re.compile(r"^[ \t]*(?:%s|include\s+(?:/etc/nginx/)?snippets/blocklist\.conf\s*;)"
+                           r"[^\n]*\n?" % re.escape(ip_line), re.M)
     updated, count = text, 0
     for open_at, close_at in reversed(http_server_blocks(text)):
         body = text[open_at + 1:close_at]
-        if snippet_line in body:
+        m = ip_re.search(body)
+        lines = ([ip_line] if ip_line and not m else []) + \
+            ([snippet_line] if snippet_line not in body else [])
+        if not lines:
             continue
-        insert = "\n        # Added by matchbox-defender setup.\n        " + snippet_line + "\n"
+        insert = "".join("\n        # Added by matchbox-defender setup.\n        " + line + "\n"
+                         for line in lines)
         point = open_at + 1
-        m = BLOCKLIST_INCLUDE_RE.search(body)
-        if m:  # keep nginx-blocklist's 444 first; defender's check follows it
+        if m and snippet_line not in body:  # after the existing 444 include
             point = open_at + 1 + m.end()
             insert = insert.lstrip("\n")
             if not body[:m.end()].endswith("\n"):
@@ -163,7 +173,6 @@ def cmd_setup(args, out):
     cfg = load_config(args)
     apply.require_nginx()
     map_conf, entries, snippet = env_path("MAP_CONF"), env_path("ENTRIES"), env_path("SNIPPET")
-    include_line = "include %s/*.conf;" % os.path.dirname(map_conf)
     snippet_line = "include %s;" % snippet
 
     code, dump, err = run(nginx_cmd("-T"))
@@ -179,6 +188,8 @@ def cmd_setup(args, out):
             "one of these includes (the one in nginx.conf) and remove the others: %s"
             % (map_conf, len(sources), "; ".join("%s:%d `%s`" % src for src in sources)),
             EXIT_USAGE, {"includes": ["%s:%d" % (f, n) for f, n, _ in sources]})
+    foreign = ipblock.foreign_declarations(dump)
+    ip_conf, ip_entries, ip_snippet = ipblock.paths()
     state = apply.load_state()
     blocks = state["blocks"]
     hash_conf = env_path("HASH_CONF")
@@ -191,6 +202,18 @@ def cmd_setup(args, out):
     if not external or apply.config_was_read(dump, hash_conf):
         # Emptied, not left stale, once the operator sets the sizes themselves.
         generated[hash_conf] = nginxgen.render_hash(blocks, emit=not external)
+    if not foreign:
+        # From the defender IP state, or (first run, takeover from the
+        # standalone nginx-blocklist) from the entries file nginx reads now.
+        ip_list = ipblock.load_state()["entries"]
+        generated[ip_entries] = ipblock.render_entries(ip_list, iso(utcnow()))
+        generated[ip_conf] = ipblock.render_wrapper(ip_entries)
+        generated[ip_snippet] = ipblock.render_snippet()
+    else:
+        out.warn("NOTE: $%s is already declared in %s (not by defender), so defender leaves IP "
+                 "blocking to it and `ip` commands stay unavailable. Remove that declaration "
+                 "and re-run setup to hand IP blocks to defender."
+                 % (ipblock.GEO_VAR, ", ".join(foreign)))
     planned = {p: t for p, t in generated.items()
                if apply.read_text(p) is None or not nginxgen.same_config(apply.read_text(p), t)}
 
@@ -204,16 +227,24 @@ def cmd_setup(args, out):
         notes.setdefault(path, []).append(note)
 
     main_conf = main_config_path(dump)
-    if not (apply.config_was_read(dump, map_conf) or include_covers(dump, map_conf, prefix)):
+    targets = [map_conf] + ([ip_conf] if not foreign else [])
+    staged_includes = set()
+    for target in targets:
+        if apply.config_was_read(dump, target) or include_covers(dump, target, prefix):
+            continue
+        line = "include %s/*.conf;" % os.path.dirname(target)
         original = staged(main_conf)
         if original is None:
             raise ToolError("cannot read %s" % main_conf, EXIT_USAGE)
+        if line in staged_includes:
+            continue  # already staged for the other file in the same directory
+        staged_includes.add(line)
         point = find_http_insert_point(original)
         if point is None:
             raise ToolError("no top-level `http { ... }` block in %s; add `%s` inside it by hand"
-                            % (main_conf, include_line), EXIT_USAGE)
+                            % (main_conf, line), EXIT_USAGE)
         stage(main_conf, original, original[:point] + "\n    # Added by matchbox-defender setup.\n    "
-              + include_line + "\n" + original[point:], "conf.d include")
+              + line + "\n" + original[point:], "conf.d include")
 
     # After the conf.d include, so this lands above it: the sizes must precede
     # every `map` in http, or nginx rejects them as duplicates.
@@ -238,7 +269,8 @@ def cmd_setup(args, out):
             original = staged(path)
             if original is None:
                 continue
-            updated, n = add_enforcement(original, snippet_line)
+            updated, n = add_enforcement(original, snippet_line,
+                                         None if foreign else "include %s;" % ip_snippet)
             if n:
                 stage(path, original, updated, "+%d server block%s" % (n, "" if n == 1 else "s"))
     elif apply.enforcement_present(dump) is False:
@@ -275,6 +307,9 @@ def cmd_setup(args, out):
         code, output = apply.validate_standalone(
             nginxgen.render_wrapper(entries, blocks, emit_hash_settings=not external),
             generated[entries], generated[snippet])
+        if code == 0 and not foreign:
+            code, output = apply.validate_standalone(
+                generated[ip_conf], generated[ip_entries], generated[ip_snippet])
         payload.update(nginx_t_exit=code, nginx_t=output)
         out.say("nginx -t (generated files, standalone): %s" % ("ok" if code == 0 else "FAILED"))
         out.say("Dry run: nothing was written.")
@@ -285,8 +320,9 @@ def cmd_setup(args, out):
     with apply.Lock():
         # The paths file must exist before the wrapper that includes it is parsed.
         order = {}
-        if entries in planned:
-            order[entries] = planned[entries]
+        for first in (entries, ip_entries):
+            if first in planned:
+                order[first] = planned[first]
         order.update({p: t for p, t in planned.items() if p not in order})
         order.update({p: c for p, (_o, c) in sorted(edits.items())})
         payload["nginx_t"], _ = apply.commit(order)

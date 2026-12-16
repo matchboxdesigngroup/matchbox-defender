@@ -9,7 +9,7 @@ import os
 import re
 import time
 
-from defender import apply, nginxgen
+from defender import apply, ipblock, nginxgen
 from defender.accesslog import AccessLogParser
 from defender.common import EXIT_OK, EXIT_VALIDATION, ToolError, env_path, nginx_cmd, run
 from defender.config import ConfigError, build_site_map, load_config
@@ -34,13 +34,14 @@ def tail_lines(path, limit):
     return data.decode("utf-8", "surrogateescape").splitlines()[-limit:]
 
 
-def enforcement_coverage(dump_text, snippet):
+def enforcement_coverage(dump_text, snippet, enforce_re=None):
     """-> (covered, uncovered) lists of `file:line` for every http server block."""
     from defender.setup import conf_prefix, http_server_blocks, include_patterns, stream_config_files
     files = split_dump(dump_text)
     prefix = conf_prefix(dump_text)
     streams = stream_config_files(dump_text, prefix)
-    enforcing_files = {p for p, t in files if apply.ENFORCE_RE.search(t)}
+    enforce_re = enforce_re or apply.ENFORCE_RE
+    enforcing_files = {p for p, t in files if enforce_re.search(t)}
     covered, uncovered = [], []
     for path, text in files:
         if path in streams or path in (snippet,):
@@ -48,7 +49,7 @@ def enforcement_coverage(dump_text, snippet):
         for open_at, close_at in http_server_blocks(text):
             body = text[open_at + 1:close_at]
             where = "%s:%d" % (path, text.count("\n", 0, open_at) + 1)
-            ok = bool(apply.ENFORCE_RE.search(body)) or any(
+            ok = bool(enforce_re.search(body)) or any(
                 glob_match(f, pat) for pat in include_patterns(body, prefix) for f in enforcing_files)
             (covered if ok else uncovered).append(where)
     return covered, uncovered
@@ -103,6 +104,8 @@ def run_checks(args):
             add("ok", "enforcement", "all %d server blocks enforce blocks" % len(covered))
         else:
             add("fail", "enforcement", "no http server blocks found in the running config")
+
+    _check_ip(cfg, dump, add, details)
 
     # Logs: a format mismatch or unreadable log means the detector sees nothing.
     state = apply.load_state()
@@ -161,6 +164,72 @@ def run_checks(args):
     else:
         add("warn", "watch", "the watch daemon is not running; nothing is blocked automatically")
     return findings, details
+
+
+XFF_RE = re.compile(r'"(?:\d{1,3}\.){3}\d{1,3}(?:, ?\S+)*"')
+
+
+def _check_ip(cfg, dump, add, details):
+    """The IP blocklist: files, coverage, sync, risky entries, proxy setup."""
+    conf, entries_path, snippet = ipblock.paths()
+    foreign = ipblock.foreign_declarations(dump)
+    if foreign:
+        add("warn", "ip", "$%s is declared outside defender (%s); IP blocks are managed there, "
+            "not by `matchbox-defender ip`" % (ipblock.GEO_VAR, ", ".join(foreign)))
+        return
+    missing = [p for p in (conf, entries_path, snippet) if not os.path.isfile(p)]
+    if missing:
+        add("fail", "ip_files", "%s missing%s; run `matchbox-defender setup --enforce`" % (
+            ", ".join(missing), " (nginx will refuse to start or reload)"
+            if entries_path in missing and conf not in missing else ""))
+    if dump:
+        for path, label in ((conf, "IP geo wrapper"), (entries_path, "IP list")):
+            if apply.config_was_read(dump, path):
+                add("ok", "ip_included", "%s (%s) is read by nginx" % (path, label))
+            elif os.path.isfile(path):
+                add("fail", "ip_included", "%s (%s) exists but nginx does not read it; run "
+                    "`matchbox-defender setup`" % (path, label))
+        covered, uncovered = enforcement_coverage(dump, snippet, ipblock.ENFORCE_RE)
+        details.update(ip_server_blocks_covered=covered, ip_server_blocks_uncovered=uncovered)
+        if uncovered:
+            add("fail", "ip_enforcement", "%d of %d server blocks do not act on $%s and serve "
+                "blocked addresses normally: %s. Re-run `matchbox-defender setup --enforce`."
+                % (len(uncovered), len(covered) + len(uncovered), ipblock.GEO_VAR,
+                   ", ".join(uncovered)))
+        elif covered:
+            add("ok", "ip_enforcement", "all %d server blocks answer blocked addresses with %d"
+                % (len(covered), ipblock.BLOCK_STATUS))
+    s = ipblock.status()
+    if s["drift"] and not missing:
+        add("warn", "ip_sync", s["drift"])
+    elif not missing:
+        add("ok", "ip_sync", "IP state and %s agree (%d networks)" % (entries_path, s["count"]))
+    entries = ipblock.load_state()["entries"]
+    if entries:
+        protected = ipblock.protected_networks(cfg, dump)
+        risky = [r for c in ipblock.sort_networks(entries)
+                 for r in ipblock.safety_findings(c, cfg, protected=protected)]
+        if risky:
+            add("fail", "ip_dangerous", "blocked entries look dangerous: %s" % "; ".join(risky[:5]))
+    # geo keys on $remote_addr: behind a CDN or load balancer that is the proxy.
+    if "set_real_ip_from" in dump and "real_ip_header" in dump:
+        add("ok", "real_ip", "set_real_ip_from and real_ip_header are configured")
+        return
+    xff = None
+    for path in cfg.access_logs()[:20]:
+        try:
+            if any(XFF_RE.search(line) for line in tail_lines(path, 500)):
+                xff = path
+                break
+        except OSError:
+            continue
+    if xff:
+        add("fail", "real_ip", "X-Forwarded-For addresses appear in %s but set_real_ip_from/"
+            "real_ip_header are not configured: $remote_addr is the proxy, so IP blocks miss "
+            "the client or block everyone behind the proxy" % xff)
+    else:
+        add("ok", "real_ip", "no proxy detected (no X-Forwarded-For addresses in recent access "
+            "logs); IP blocks key on the connecting address")
 
 
 def _check_access_log(cfg, path, lines, site_map, blocked_keys, add):

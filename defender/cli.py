@@ -3,7 +3,8 @@
 import argparse
 import sys
 
-from defender import __version__, agent, analyze, apply, check, config, manual, setup, watch
+from defender import (__version__, agent, analyze, apply, check, config, ipblock, manual, setup,
+                      watch)
 from defender.common import EXIT_USAGE, Out, ToolError
 
 PROG = "matchbox-defender"
@@ -23,6 +24,7 @@ SUBCOMMANDS = [
     ("check", "diagnostics"),
     ("setup", "create the nginx files and wire them in"),
     ("config", "show or validate the defender config"),
+    ("ip", "block client addresses with 444 on every site (add, remove, list, ...)"),
     ("agent", "report to the fleet dashboard (enroll, run, status)"),
 ]
 
@@ -58,8 +60,8 @@ def add_global_flags(parser, suppress=False):
 
 def build_parser():
     parser = Parser(prog=PROG,
-                    description="Block nginx paths flooded with 4xx responses "
-                                "before they reach PHP.")
+                    description="Block nginx paths flooded with 4xx responses, and "
+                                "abusive client addresses, before they reach PHP.")
     parser.add_argument("--version", action="version",
                         version="%(prog)s " + __version__)
     add_global_flags(parser)
@@ -99,6 +101,7 @@ def build_parser():
     analyze.add_arguments(parsers["analyze"])
     watch.add_arguments(parsers["watch"])
     agent.add_arguments(parsers["agent"], add_global_flags)
+    ipblock.add_arguments(parsers["ip"], add_global_flags)
     parsers["flush"].add_argument("--yes", action="store_true", help="confirm")
     parsers["config"].add_argument("action", choices=("show", "check"),
                                    help="show the effective config, or validate it")
@@ -119,6 +122,7 @@ COMMANDS["check"] = check.cmd_check
 COMMANDS["analyze"] = analyze.cmd_analyze
 COMMANDS["watch"] = watch.cmd_watch
 COMMANDS["agent"] = agent.cmd_agent
+COMMANDS["ip"] = ipblock.cmd_ip
 for _name in ("block", "unblock", "list", "test", "prune", "flush", "status"):
     COMMANDS[_name] = getattr(manual, "cmd_" + _name)
 for _name, _aliases in ALIASES.items():

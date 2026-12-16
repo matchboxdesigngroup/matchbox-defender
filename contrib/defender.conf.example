@@ -22,6 +22,13 @@ recent_success_window = 1h
 state_change_after = 5
 never_block = / /wp-admin/* /wp-login.php /wp-json/* /xmlrpc.php /robots.txt /favicon.ico /.well-known/*
 
+[ip]
+; refused by `ip add` without --force (this server's own addresses, the SSH peer
+; and set_real_ip_from proxies are always protected as well)
+never_block = 127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7
+v6_prefix = 64            ; automatic IPv6 blocks cover the client's whole /64
+max_new_per_minute = 30   ; circuit breaker for automatic IP blocks
+
 [logs]
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log
