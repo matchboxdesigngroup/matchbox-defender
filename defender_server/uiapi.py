@@ -256,7 +256,7 @@ def api_agent_detail(app, req):
             "drift": {"only_in_state": len(as_list(drift.get("only_in_state"))),
                       "only_in_file": len(as_list(drift.get("only_in_file")))},
         },
-        "sites": sorted(as_dict(status.get("per_host")).keys()),
+        "site_names": sorted(as_dict(status.get("per_host")).keys()),
         "check": [{"status": as_text(f.get("status"), None), "check": as_text(f.get("check")),
                    "message": as_text(f.get("message"), "")}
                   for f in as_list(check.get("findings")) if isinstance(f, dict)],
