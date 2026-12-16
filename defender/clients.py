@@ -5,7 +5,9 @@ client can flood real pages, search, cart or wp-json URLs, or pages answering
 403, 5xx or a redirect, and never be counted. ClientDetector closes that gap:
 
 - dynamic rate: requests for anything that is not a static file, any status;
-- error rate: 4xx and 5xx responses.
+- error rate: 4xx and 5xx responses;
+- unique 404s: distinct (host, path) pairs answering detect.statuses (404/410),
+  which catches a scanner using a new random path on every request.
 
 Each client is keyed by its address, IPv6 widened to ip.v6_prefix (normally
 its /64), and counted across all sites on the server. Over either threshold
@@ -33,7 +35,7 @@ SAMPLES = 3
 @dataclass
 class ClientBlock:
     client: str          # the network to block: an address, or a v6 /64
-    rule: str            # dynamic | errors
+    rule: str            # dynamic | errors | unique_404
     count: int
     window: int
     first_seen: float
@@ -44,16 +46,18 @@ class ClientBlock:
     kind: str = "client_block"
 
     def reason(self):
-        what = "dynamic requests" if self.rule == "dynamic" else "error responses"
+        what = {"dynamic": "dynamic requests", "errors": "error responses",
+                "unique_404": "distinct 404 paths"}.get(self.rule, self.rule)
         return "%d %s in %ds" % (self.count, what, self.window)
 
 
 class _Client:
-    __slots__ = ("dynamic", "errors", "last_seen", "hosts", "paths", "uas")
+    __slots__ = ("dynamic", "errors", "missing", "last_seen", "hosts", "paths", "uas")
 
     def __init__(self):
         self.dynamic = deque()
         self.errors = deque()
+        self.missing = OrderedDict()   # (host, path) -> last 404 ts, oldest first
         self.last_seen = 0.0
         self.hosts = []
         self.paths = []
@@ -225,8 +229,34 @@ class ClientDetector:
         if error and not events:
             events += self._count(cidr, c, c.errors, ts, "errors",
                                   self.cfg.clients_error_threshold)
+        if not events and rec.status in self.cfg.statuses and rec.host and rec.path \
+                and not self.cfg.is_never_block(rec.host, rec.path):
+            events += self._unique(cidr, c, (rec.host, rec.path), ts)
         self._sweep(ts)
         return events
+
+    def _unique(self, cidr, c, key, ts):
+        """Distinct 404 paths in the window. Bounded: never more than the
+        threshold entries per client, however many random paths arrive."""
+        seen = c.missing
+        seen[key] = ts
+        seen.move_to_end(key)
+        horizon = ts - self.cfg.clients_window
+        while seen and next(iter(seen.values())) <= horizon:
+            seen.popitem(last=False)
+        threshold = self.cfg.clients_unique_404
+        while len(seen) > threshold:
+            seen.popitem(last=False)
+        if len(seen) < threshold:
+            return []
+        if self.decide_after is not None and ts < self.decide_after:
+            return []
+        first = next(iter(seen.values()))
+        decision = ClientBlock(cidr, "unique_404", len(seen), self.cfg.clients_window, first, ts,
+                               list(c.hosts), list(c.paths), list(c.uas))
+        self.mark_blocked(cidr, ts + self.cfg.clients_duration)
+        del self.clients[cidr]
+        return [decision]
 
     def _count(self, cidr, c, hits, ts, rule, threshold):
         hits.append(ts)

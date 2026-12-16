@@ -37,8 +37,15 @@ mode = observe            ; off | observe ("would block" events only) | enforce
 window = 60s
 dynamic_threshold = 120   ; requests for anything but static files
 error_threshold = 30      ; 4xx and 5xx responses
+unique_404 = 10           ; 404/410 responses for distinct paths
 duration = 1h
 ; static = css js png ... ; extensions that never count as dynamic
+
+[load]
+; a site that serves 404s for this many distinct paths within `window`, from
+; any number of clients, logs a site_pressure event. It blocks nothing yet.
+window = 60s
+unique_404 = 50
 
 [escalation]
 ; an automatic block that re-triggers within repeat_window of the last one

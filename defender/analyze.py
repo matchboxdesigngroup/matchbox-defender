@@ -16,6 +16,7 @@ from defender.accesslog import AccessLogParser, open_log
 from defender.common import EXIT_OK, EXIT_USAGE, ToolError, iso, utcnow
 from defender.config import DEFAULTS, build_site_map, config_path, parse_config
 from defender.clients import ClientBlock, ClientDetector
+from defender.pressure import SiteDetector, SitePressure
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
 from defender.errorlog import ErrorLogParser, entries
 from defender.sites import from_filenames
@@ -129,6 +130,7 @@ def replay(cfg, files, site_of, since=None, until=None, host_filter=None):
         streams.append(_stream(path, parser, host))
     det = Detector(cfg)
     cdet = ClientDetector(cfg) if cfg.clients_mode != "off" else None
+    sdet = SiteDetector(cfg)
     events, top = [], collections.Counter()
     first_tz = None
     for ts, _pid, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):
@@ -142,6 +144,7 @@ def replay(cfg, files, site_of, since=None, until=None, host_filter=None):
         events.extend(det.feed(rec))
         if cdet is not None:
             events.extend(cdet.feed(rec))
+        events.extend(sdet.feed(rec))
     stats = {"records": det.records, "skipped": sum(p.skipped for p in parsers),
              "unattributed_files": unattributed, "evictions": det.evictions,
              "top_4xx": top, "tz": first_tz}
@@ -197,6 +200,7 @@ def cmd_analyze(args, out):
     suppressed = [e for e in events if isinstance(e, Suppressed)]
     changed = [e for e in events if isinstance(e, StateChanged)]
     client_blocks = [e for e in events if isinstance(e, ClientBlock)]
+    pressure = [e for e in events if isinstance(e, SitePressure)]
     if out.json_mode:
         for d in decisions:
             out.emit_line({"type": "block", "at": when(d.triggered_at), "first_seen": when(d.first_seen),
@@ -213,6 +217,9 @@ def cmd_analyze(args, out):
                            "first_seen": when(c.first_seen), "client": c.client, "rule": c.rule,
                            "count": c.count, "window": c.window, "hosts": c.hosts,
                            "paths": c.sample_paths, "user_agents": c.sample_user_agents})
+        for e in pressure:
+            out.emit_line({"type": "site_pressure", "at": when(e.at), "host": e.host,
+                           "reason": e.reason, "count": e.count, "window": e.window})
         for (h, p), n in stats["top_4xx"].most_common(args.top):
             out.emit_line({"type": "top_4xx", "host": h, "path": p, "count": n})
         for (h, p, kind), n in per_path.most_common(args.top):
@@ -221,7 +228,7 @@ def cmd_analyze(args, out):
             out.emit_line({"type": "upstream_minute", "minute": minute, "count": n})
         out.emit_line({"type": "summary", "records": stats["records"], "skipped": stats["skipped"],
                        "blocks": len(decisions), "suppressed": len(suppressed),
-                       "client_blocks": len(client_blocks),
+                       "client_blocks": len(client_blocks), "site_pressure": len(pressure),
                        "unattributed_files": stats["unattributed_files"]})
     else:
         out.say("Replayed %d records from %d file%s (%d unparsed lines)." % (
@@ -241,6 +248,11 @@ def cmd_analyze(args, out):
                     when(c.triggered_at), c.client, c.rule, c.reason(),
                     ",".join(c.hosts) or "-", " ".join(c.sample_paths) or "-",
                     " | ".join(c.sample_user_agents) or "-"))
+        if pressure:
+            out.say("\nSite pressure (many distinct 404 paths on one site):")
+            for e in pressure:
+                out.say("  %s  %s  %s: %d in %ds" % (when(e.at), e.host, e.reason, e.count,
+                                                     e.window))
         if suppressed:
             out.say("\nNear misses (suppressed):")
             for s in suppressed:

@@ -53,9 +53,15 @@ DEFAULTS = {
         "window": "60s",
         "dynamic_threshold": "120",
         "error_threshold": "30",
+        "unique_404": "10",
         "duration": "1h",
         "static": "css js mjs map png jpg jpeg gif svg webp avif ico bmp tif tiff "
                   "woff woff2 ttf otf eot mp4 webm mp3 ogg wav pdf txt xml",
+    },
+    "load": {
+        # Site-level pressure signals, for the load controller.
+        "window": "60s",
+        "unique_404": "50",       # distinct 404/410 paths on one site
     },
     "escalation": {
         # An automatic block re-triggered within repeat_window of the last one
@@ -123,8 +129,11 @@ class Config:
     clients_window: int = 60
     clients_dynamic_threshold: int = 120
     clients_error_threshold: int = 30
+    clients_unique_404: int = 10
     clients_duration: int = 3600
     clients_static: frozenset = frozenset()
+    load_window: int = 60
+    load_unique_404: int = 50
     escalation_repeat_window: int = 604800
     escalation_repeat_factor: int = 4
     escalation_max_duration: int = 604800
@@ -175,8 +184,12 @@ class Config:
                 "mode": self.clients_mode, "window": d(self.clients_window),
                 "dynamic_threshold": self.clients_dynamic_threshold,
                 "error_threshold": self.clients_error_threshold,
+                "unique_404": self.clients_unique_404,
                 "duration": d(self.clients_duration),
                 "static": " ".join(sorted(self.clients_static)),
+            },
+            "load": {
+                "window": d(self.load_window), "unique_404": self.load_unique_404,
             },
             "escalation": {
                 "repeat_window": d(self.escalation_repeat_window),
@@ -353,7 +366,10 @@ def parse_config(text, source="<config>"):
                                        clients["dynamic_threshold"], 2),
         clients_error_threshold=_int(errors, "clients.error_threshold",
                                      clients["error_threshold"], 2),
+        clients_unique_404=_int(errors, "clients.unique_404", clients["unique_404"], 2),
         clients_duration=clients_duration,
+        load_window=_duration(errors, "load.window", raw["load"]["window"]),
+        load_unique_404=_int(errors, "load.unique_404", raw["load"]["unique_404"], 2),
         clients_static=clients_static,
         escalation_repeat_window=_duration(errors, "escalation.repeat_window",
                                            raw["escalation"]["repeat_window"]),

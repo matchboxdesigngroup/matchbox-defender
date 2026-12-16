@@ -87,7 +87,7 @@ class TestDynamicRate(unittest.TestCase):
 
 class TestErrorRate(unittest.TestCase):
     def test_threshold_edges(self):
-        statics = ["/a/%d.png" % i for i in range(30)]
+        statics = ["/a/%d.png" % (i % 5) for i in range(30)]  # under the unique-404 cap
         self.assertEqual(run(ClientDetector(cfg()), [rec(i, statics[i], 404) for i in range(29)]), [])
         ev = run(ClientDetector(cfg()), [rec(i, statics[i], 404) for i in range(30)])
         self.assertEqual([(e.rule, e.count) for e in ev], [("errors", 30)])
@@ -281,6 +281,7 @@ class TestWatchIntegration(unittest.TestCase):
     def test_off_mode_feeds_nothing(self):
         w = self._watcher(mode="off")
         w.det = SimpleNamespace(feed=lambda r: [])
+        w.sdet = SimpleNamespace(feed=lambda r: [])
         w.cdet = mock.Mock()
         w.feed(rec(0))
         w.cdet.feed.assert_not_called()
