@@ -139,6 +139,24 @@ MIGRATIONS = [
     );
     CREATE INDEX commands_agent_state ON commands(agent_id, state);
     """,
+    # 6: IP blocks one server shared, relayed to the others.
+    """
+    CREATE TABLE fleet_blocks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ip TEXT NOT NULL,
+        origin_agent INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+        origin_name TEXT,
+        source TEXT,
+        reason TEXT,
+        created INTEGER NOT NULL,
+        expires INTEGER,
+        cancelled_by TEXT,
+        event_key TEXT UNIQUE
+    );
+    CREATE INDEX fleet_blocks_ip ON fleet_blocks(ip);
+    CREATE INDEX fleet_blocks_expires ON fleet_blocks(expires);
+    ALTER TABLE agents ADD COLUMN fleet_mode TEXT;
+    """,
 ]
 
 

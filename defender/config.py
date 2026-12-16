@@ -106,6 +106,14 @@ DEFAULTS = {
         # Circuit breaker for automatic level changes; manual ones never count.
         "max_auto_changes_per_hour": "6",
     },
+    "fleet": {
+        # Share automatic IP blocks with the other servers through the
+        # dashboard. share: send this server's blocks; mode: apply the
+        # other servers' blocks here (off, observe or enforce).
+        "share": "false",
+        "mode": "off",
+        "duration": "1h",
+    },
     "logs": {
         "access": "/var/log/spinupwp/*/access.log",
         "error": "/var/log/spinupwp/*/error.log",
@@ -188,6 +196,9 @@ class Config:
     escalation_max_duration: int = 604800
     escalation_history_days: int = 30
     rate_max_auto_changes_per_hour: int = 6
+    fleet_share: bool = False
+    fleet_mode: str = "off"
+    fleet_duration: int = 3600
     access: tuple = ()
     error: tuple = ()
     fpm: tuple = ()
@@ -293,6 +304,10 @@ class Config:
             },
             "rate": {
                 "max_auto_changes_per_hour": self.rate_max_auto_changes_per_hour,
+            },
+            "fleet": {
+                "share": "true" if self.fleet_share else "false",
+                "mode": self.fleet_mode, "duration": d(self.fleet_duration),
             },
             "logs": {
                 "access": " ".join(self.access), "error": " ".join(self.error),
@@ -440,6 +455,13 @@ def parse_config(text, source="<config>"):
         errors.append("load.max_auto_level: must be relaxed, normal or strict (lockdown stays "
                       "manual), got %r" % load["max_auto_level"])
     clients_mode = clients["mode"].lower()
+    fleet = raw["fleet"]
+    fleet_mode = fleet["mode"].lower()
+    if fleet_mode not in CLIENT_MODES:
+        errors.append("fleet.mode: must be one of %s, got %r" % ("/".join(CLIENT_MODES), fleet["mode"]))
+    fleet_share = fleet["share"].lower()
+    if fleet_share not in ("true", "false", "yes", "no", "on", "off", "1", "0"):
+        errors.append("fleet.share: %r is not a boolean" % fleet["share"])
     if clients_mode not in CLIENT_MODES:
         errors.append("clients.mode: must be one of %s, got %r"
                       % ("/".join(CLIENT_MODES), clients["mode"]))
@@ -530,6 +552,9 @@ def parse_config(text, source="<config>"):
                                      raw["escalation"]["history_days"], 1),
         rate_max_auto_changes_per_hour=_int(errors, "rate.max_auto_changes_per_hour",
                                             raw["rate"]["max_auto_changes_per_hour"], 1),
+        fleet_share=fleet_share in ("true", "yes", "on", "1"),
+        fleet_mode=fleet_mode,
+        fleet_duration=_duration(errors, "fleet.duration", fleet["duration"]),
         access=tuple(logs["access"].split()),
         error=tuple(logs["error"].split()),
         fpm=tuple(logs["fpm"].split()),

@@ -48,6 +48,8 @@ BREAKER_WINDOW = 60
 HUMAN_SOURCES = ("manual", "dashboard")
 # Blocks relayed from another server: never escalated (they never re-share).
 NO_ESCALATION_SOURCES = ("fleet",)
+# Blocks that came from another server: never shared again, so no loop.
+FLEET_SOURCES = ("fleet",)
 
 
 def paths():
@@ -416,12 +418,13 @@ def apply_entries(cfg, out, entries, action, dry_run=False, force=False, defer=F
 
 
 def change(cfg, out, mutate, action, source, reason="", dry_run=False, force=False,
-           defer=False, now=None, durations=None):
+           defer=False, now=None, durations=None, shared=()):
     """Apply `mutate` to the IP list and make it live, with the audit log.
 
     mutate(entries) -> (new entries, extra result fields). It runs on state
     read under the apply lock, so two changes at once (a detector and an
-    operator) cannot overwrite each other's blocks.
+    operator) cannot overwrite each other's blocks. ip_block events for the
+    networks in `shared` carry shared=true, for the dashboard to relay.
     """
     now = now or utcnow()
 
@@ -446,9 +449,13 @@ def change(cfg, out, mutate, action, source, reason="", dry_run=False, force=Fal
         expired = set(result.get("expired") or [])
         for cidr in sort_networks(set(entries) - set(before)) + list(result.get("updated") or []):
             meta = entries[cidr]
+            extra = {"shared": True} if cidr in shared else {}
+            # A shared block is reported under the caller's source, so it is
+            # never mistaken for a fleet block that must not be relayed.
             events.emit("ip_block", ip=cidr, duration=(durations or {}).get(cidr),
-                        source=meta.get("source") or source, reason=meta.get("reason") or reason,
-                        repeat=meta.get("repeat") or 0)
+                        source=source if extra else (meta.get("source") or source),
+                        reason=meta.get("reason") or reason,
+                        repeat=meta.get("repeat") or 0, **extra)
         for cidr in sort_networks(set(before) - set(entries)):
             events.emit("ip_expire" if cidr in expired else "ip_unblock", ip=cidr,
                         source="auto" if cidr in expired else source, reason=reason)
@@ -509,7 +516,11 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
                     observe=observe)
         return {"status": "refused", "network": cidr, "reasons": reasons}
     if source not in HUMAN_SOURCES:
+        # Fleet blocks have their own budget, so a burst shared by other
+        # servers never holds back this server's own detectors (or the reverse).
+        fleet = source in FLEET_SOURCES
         recent = [c for c, m in entries.items() if m.get("source") not in HUMAN_SOURCES
+                  and (m.get("source") in FLEET_SOURCES) == fleet
                   and parse_iso(m.get("added")) is not None
                   and (now - parse_iso(m["added"])).total_seconds() < BREAKER_WINDOW]
         if len(recent) >= cfg.ip_max_new_per_minute:
@@ -517,9 +528,10 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
                         reason="%d IP blocks in the last minute (ip.max_new_per_minute=%d)"
                         % (len(recent), cfg.ip_max_new_per_minute))
             return {"status": "circuit_breaker", "network": cidr}
+    shared = bool(cfg.fleet_share) and source not in HUMAN_SOURCES + FLEET_SOURCES
     if observe:
         events.emit("ip_block", ip=cidr, duration=duration, source=source, reason=reason,
-                    observe=True, repeat=repeat)
+                    observe=True, repeat=repeat, **({"shared": True} if shared else {}))
         return {"status": "observe", "network": cidr, "repeat": repeat}
     expires = iso(now + datetime.timedelta(seconds=duration)) if duration else None
 
@@ -532,15 +544,17 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
             expires_at = existing["expires"]  # nor a longer one
         else:
             expires_at = expires
+        # This server's own detection takes over an entry another server shared.
+        mine = existing.get("source") in FLEET_SOURCES and source not in FLEET_SOURCES
         current[cidr] = {"added": existing.get("added") or iso(now), "expires": expires_at,
-                         "reason": existing.get("reason") or clean_comment(reason),
-                         "source": existing.get("source") or clean_comment(source)}
+                         "reason": (not mine and existing.get("reason")) or clean_comment(reason),
+                         "source": (not mine and existing.get("source")) or clean_comment(source)}
         if repeat or existing.get("repeat"):
             current[cidr]["repeat"] = max(repeat, int(existing.get("repeat") or 0))
         return current, {"updated": [cidr] if existing else [], "expired": expired}
     try:
         result = change(cfg, out, mutate, "block", source, reason, defer=defer, now=now,
-                        durations={cidr: duration})
+                        durations={cidr: duration}, shared={cidr} if shared else ())
     except ToolError as exc:
         return {"status": "failed", "network": cidr, "error": exc.message,
                 "exit_code": exc.exit_code}
@@ -623,9 +637,10 @@ def cmd_add(args, out):
             out.say("~ %s (already blocked; metadata refreshed)" % cidr)
         return entries, {"added": added, "updated": updated, "warnings": warnings,
                          "expires": expires}
+    shared = set(cidrs) if args.share and _source(args) not in FLEET_SOURCES else ()
     result = change(cfg, out, mutate, "add", _source(args), args.reason, dry_run=args.dry_run,
                     force=args.force, defer=args.defer, now=now,
-                    durations={c: duration for c in cidrs})
+                    durations={c: duration for c in cidrs}, shared=shared)
     _say_result(out, result, _addresses)
     return EXIT_OK
 
@@ -854,6 +869,9 @@ def add_arguments(p, add_flags):
     a.add_argument("address", nargs="+", metavar="IP|CIDR")
     a.add_argument("--ttl", metavar="DURATION", help="e.g. 1h, 7d (default: permanent)")
     a.add_argument("--reason", default="", help="free text kept with the entry")
+    a.add_argument("--share", action="store_true",
+                   help="offer this block to the other servers through the dashboard "
+                        "(they apply it if their [fleet] mode allows)")
     r = new("remove", "unblock addresses or networks", ("rm", "del", "unblock"))
     r.add_argument("address", nargs="+", metavar="IP|CIDR")
     r.add_argument("--reason", default="", help="free text recorded in the event log")

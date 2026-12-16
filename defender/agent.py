@@ -625,6 +625,9 @@ def _register_features():
     RESPONSE_HANDLERS.append(agentcommands.response_handler)
     PAYLOAD_HOOKS.append(agentcommands.payload_hook)
     AFTER_SYNC.append(agentcommands.after_sync)
+    from defender import agentfleet
+    RESPONSE_HANDLERS.append(agentfleet.response_handler)
+    PAYLOAD_HOOKS.append(agentfleet.payload_hook)
 
 
 _register_features()

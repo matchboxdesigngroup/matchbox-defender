@@ -392,6 +392,7 @@ so fleet servers open no ports. Standard library only, SQLite storage.
 | Agents | each server's state, mode, version, health check, current blocks; block, unblock, prune |
 | Events | every event from every server, with filters, detail and CSV/NDJSON export |
 | Config | fleet-wide `defender.conf`, per-server overrides, versions, diffs, restore |
+| Fleet blocks | IP blocks one server shared with the others; stop sharing one |
 | Audit | every admin action |
 
 ### Install the dashboard
@@ -436,6 +437,32 @@ agent validates it, backs up the old file to `defender.conf.prev`, reloads
 `watch`, waits for `watch` to confirm, and restores the old file if anything
 fails. The result shows on the Config page.
 
+### Fleet IP blocks
+
+A flood that hits every server would otherwise have to trip each server's
+detectors separately. With fleet blocks, one server's automatic IP block is
+handed to the others through the dashboard:
+
+```ini
+[fleet]
+share = true      ; send this server's automatic IP blocks (default false)
+mode = enforce    ; apply the other servers' blocks here: off (default), observe, enforce
+duration = 1h     ; how long a shared block lasts here, never past the original
+```
+
+Only automatic IP blocks that were really applied are shared (not observe
+mode, not manual blocks unless `ip add --share`). Networks wider than /24
+(IPv4) or /48 (IPv6) are never relayed. On the receiving server a shared
+block goes through the same guards, `ip.never_block`, circuit breaker and
+observe mode as a local block, with source `fleet` (`ip list` shows it). Fleet
+blocks never escalate and are never shared again, so nothing loops. Path blocks
+stay per site.
+
+The **Fleet blocks** page lists what was shared, by which server, and which
+servers receive. **Stop sharing** stops a block being handed out; servers that
+already applied it keep it until it runs out (at most their `fleet.duration`).
+Remove it on one server with `matchbox-defender ip remove`.
+
 ### Security model
 
 - Admins sign in with a password (PBKDF2); sessions are server-side, cookies
@@ -448,8 +475,10 @@ fails. The result shows on the Config page.
 - What a compromised dashboard could do to a fleet server is limited by the
   agent: write a `defender.conf` that passes defender's own validation, and
   run `block`, `unblock` or `prune` with a fixed set of arguments (never
-  `--force`, `flush` or a shell). It cannot run commands or change nginx
-  beyond defender's own block map.
+  `--force`, `flush` or a shell), and, on a server with `[fleet] mode` on,
+  hand it IP blocks of at most /24 (/48) that still pass `ip.never_block`,
+  the guards and the circuit breaker, for at most `fleet.duration`. It cannot
+  run commands or change nginx beyond defender's own block map.
 
 ## Testing
 

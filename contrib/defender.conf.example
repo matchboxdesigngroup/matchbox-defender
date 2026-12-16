@@ -89,6 +89,14 @@ history_days = 30
 ; circuit breaker for automatic level changes (manual ones never count)
 max_auto_changes_per_hour = 6
 
+[fleet]
+; share this server's automatic IP blocks with the others through the dashboard
+share = false
+; apply the other servers' shared IP blocks here: off, observe or enforce
+mode = off
+; how long a shared block lasts here (never longer than the original)
+duration = 1h
+
 [logs]
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log
