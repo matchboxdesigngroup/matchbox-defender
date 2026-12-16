@@ -19,6 +19,7 @@ from defender.common import EXIT_OK, Out, ToolError, display, env_path, iso, par
 from defender.config import build_site_map, load_config
 from defender.clients import ClientBlock, ClientDetector
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
+from defender.pressure import SiteDetector, SitePressure
 from defender.manual import heartbeat_path
 
 POLL_INTERVAL = 0.2
@@ -163,6 +164,7 @@ class Watcher:
         self.parser = AccessLogParser(self.cfg.format, self.cfg.ignore_query)
         self.det = Detector(self.cfg)
         self.cdet = ClientDetector(self.cfg)
+        self.sdet = SiteDetector(self.cfg, is_exempt=self.cdet.is_exempt)
         self.files = {}
         self.site_map = None
         self.pending = []           # BlockDecisions waiting for the next apply
@@ -225,6 +227,7 @@ class Watcher:
         self.handle(self.det.feed(rec))
         if self.cfg.clients_mode != "off":
             self.handle(self.cdet.feed(rec))
+        self.handle(self.sdet.feed(rec))
 
     def run_backfill(self, now):
         if self.backfill <= 0:
@@ -241,12 +244,14 @@ class Watcher:
             streams.append(backfill_records(path, self.parser, host, cutoff, end))
         self.det.decide_after = now - self.cfg.window
         self.cdet.decide_after = now - self.cfg.clients_window
+        self.sdet.decide_after = now - self.cfg.load_window
         n = 0
         for _ts, _id, rec in heapq.merge(*streams, key=lambda x: (x[0], x[1])):
             self.feed(rec)
             n += 1
         self.det.decide_after = None
         self.cdet.decide_after = None
+        self.sdet.decide_after = None
         return n
 
     def follow_new_files(self, startup=False):
@@ -268,6 +273,11 @@ class Watcher:
         for e in evts:
             if isinstance(e, ClientBlock):
                 self.client_pending.append(e)
+                continue
+            if isinstance(e, SitePressure):
+                log("warn", "site under pressure", host=e.host, reason=e.reason, count=e.count)
+                events.emit("site_pressure", host=e.host, hits=e.count, window=e.window,
+                            reason=e.reason, observe=self.observe)
                 continue
             if isinstance(e, BlockDecision):
                 self.pending.append(e)
@@ -456,6 +466,7 @@ class Watcher:
         self.det.cfg = cfg
         self.det.statuses = frozenset(cfg.statuses)
         self.cdet.reconfigure(cfg)
+        self.sdet.reconfigure(cfg)
         self.refresh_sites()
         events.emit("config_reloaded", source="manual", observe=self.observe)
         log("info", "config reloaded")

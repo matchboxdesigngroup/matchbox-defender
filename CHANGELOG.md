@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Unique-404 caps**: a client that gets 404/410 for `clients.unique_404`
+  (10) distinct paths within `clients.window` is blocked (rule
+  `unique_404`, same mode and guards as the other client rules). A new
+  `[load]` section watches each site: `unique_404` (50) distinct 404 paths
+  within `window` (60s) from any clients logs one `site_pressure` event per
+  window. `analyze` reports both.
+
 - **Repeat-block escalation** (`[escalation]`): an automatic path or IP block
   that re-triggers within `repeat_window` (7d) of the previous one ending
   lasts `repeat_factor` (4) times longer, capped at `max_duration` (7d). A

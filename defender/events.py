@@ -13,7 +13,7 @@ from defender.common import env_path, iso, utcnow
 
 EVENTS = ("block", "unblock", "expire", "suppressed", "circuit_breaker",
           "apply_failed", "config_reloaded", "ip_block", "ip_unblock", "ip_expire",
-          "rate_level", "rate_allow", "rate_deny", "rate_auto")
+          "rate_level", "rate_allow", "rate_deny", "rate_auto", "site_pressure")
 FIELDS = ("ts", "event", "host", "path", "hits", "clients", "window", "duration",
           "source", "reason", "observe", "defender_version")
 # IP block events (ip_*, and suppressed/circuit_breaker from ipblock) also

@@ -86,7 +86,12 @@ mode = observe            ; off | observe | enforce
 window = 60s
 dynamic_threshold = 120   ; page requests (not static files) from one client...
 error_threshold = 30      ; ...or 4xx/5xx responses to it, across all sites
+unique_404 = 10           ; ...or 404/410s for this many distinct paths
 duration = 1h
+
+[load]
+window = 60s
+unique_404 = 50           ; distinct 404 paths on one site: a site_pressure event
 
 [escalation]
 repeat_window = 7d        ; a repeat block within this of the last one ending...
@@ -139,6 +144,15 @@ With `host_from = nginx`, each log is mapped to its site's first
   addresses in `ip.never_block` or the rate whitelist, and ignore 429/444
   responses. A client a guard refuses is not tried again until
   `clients.duration` has passed.
+- A client that gets 404 or 410 for `clients.unique_404` (10) distinct
+  paths in `clients.window` is blocked like any other client rule, so a
+  scanner trying random URLs is caught before the error rule. Missing
+  static files never count, so a page with broken images is safe. Across a
+  whole site, `load.unique_404` (50) distinct 404 paths in `load.window`
+  from any mix of clients (not static files, `ip.never_block` or the rate
+  whitelist) logs a `site_pressure` event (at most one per
+  site per window). It blocks nothing yet; it is the signal later load
+  shedding will act on.
 - In each server block the IP blocklist's include comes first and defender's
   path include after it, so blocked clients get 444 before anything else.
 
