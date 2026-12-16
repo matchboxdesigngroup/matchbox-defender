@@ -1,0 +1,257 @@
+"""Count requests per client across every site and decide which clients to block.
+
+The path detector (detector.py) only sees 404/410s per (host, path), so one
+client can flood real pages, search, cart or wp-json URLs, or pages answering
+403, 5xx or a redirect, and never be counted. ClientDetector closes that gap:
+
+- dynamic rate: requests for anything that is not a static file, any status;
+- error rate: 4xx and 5xx responses.
+
+Each client is keyed by its address, IPv6 widened to ip.v6_prefix (normally
+its /64), and counted across all sites on the server. Over either threshold
+within `clients.window`, the client gets a ClientBlock decision, which watch
+hands to ipblock.block().
+
+Like Detector it is pure and I/O-free: time comes from the records, so live
+`watch` and offline `analyze` run exactly the same code.
+"""
+
+import ipaddress
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
+
+# Responses that are our own mitigation, not the client's doing: 444 is the
+# IP blocklist, 429 the rate limiter. They count toward nothing.
+MITIGATED = frozenset((429, 444))
+DEFAULT_MAX_CLIENTS = 100_000
+# Bound on timestamps remembered per counter: a counter never needs more than
+# its threshold, so this only matters with a huge configured threshold.
+MAX_HITS_PER_COUNTER = 10_000
+SAMPLES = 3
+
+
+@dataclass
+class ClientBlock:
+    client: str          # the network to block: an address, or a v6 /64
+    rule: str            # dynamic | errors
+    count: int
+    window: int
+    first_seen: float
+    triggered_at: float
+    hosts: list = field(default_factory=list)
+    sample_paths: list = field(default_factory=list)
+    sample_user_agents: list = field(default_factory=list)
+    kind: str = "client_block"
+
+    def reason(self):
+        what = "dynamic requests" if self.rule == "dynamic" else "error responses"
+        return "%d %s in %ds" % (self.count, what, self.window)
+
+
+class _Client:
+    __slots__ = ("dynamic", "errors", "last_seen", "hosts", "paths", "uas")
+
+    def __init__(self):
+        self.dynamic = deque()
+        self.errors = deque()
+        self.last_seen = 0.0
+        self.hosts = []
+        self.paths = []
+        self.uas = []
+
+
+def _note(samples, value):
+    if value and value not in samples and len(samples) < SAMPLES:
+        samples.append(value)
+
+
+def client_network(client, v6_prefix):
+    """'2001:db8:1:2::5' -> '2001:db8:1:2::/64'; IPv4 stays a single address.
+    None for anything that is not an IP address (a unix socket, '-')."""
+    try:
+        addr = ipaddress.ip_address((client or "").strip())
+    except ValueError:
+        return None
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    prefix = v6_prefix if addr.version == 6 else 32
+    return str(ipaddress.ip_network("%s/%d" % (addr, prefix), strict=False))
+
+
+def is_static(path, extensions):
+    """True for a request for a static file, judged by the path's extension
+    (any query string ignored: /style.css?ver=6.4 is static)."""
+    last = (path or "").split("?", 1)[0].rsplit("/", 1)[-1]
+    dot = last.rfind(".")
+    return dot > 0 and last[dot + 1:].lower() in extensions
+
+
+class NetTable:
+    """{ip_network: expiry ts or None} with containment lookups that cost one
+    dict probe per distinct prefix length present, not a scan of every entry."""
+
+    def __init__(self):
+        self.table = {}
+        self.prefixes = {}   # (version, prefixlen) -> entries with it
+
+    def __len__(self):
+        return len(self.table)
+
+    def __iter__(self):
+        return iter(self.table)
+
+    def __getitem__(self, net):
+        return self.table[net]
+
+    def set(self, net, exp):
+        if net not in self.table:
+            k = (net.version, net.prefixlen)
+            self.prefixes[k] = self.prefixes.get(k, 0) + 1
+        self.table[net] = exp
+
+    def remove(self, net):
+        if self.table.pop(net, False) is not False:
+            k = (net.version, net.prefixlen)
+            self.prefixes[k] -= 1
+            if not self.prefixes[k]:
+                del self.prefixes[k]
+
+    def covers(self, net, ts):
+        """Whether a live entry contains `net`; an expired one met is dropped."""
+        for version, plen in list(self.prefixes):
+            if version != net.version or plen > net.prefixlen:
+                continue
+            key = net if plen == net.prefixlen else net.supernet(new_prefix=plen)
+            if key in self.table:
+                exp = self.table[key]
+                if exp is None or exp > ts:
+                    return True
+                self.remove(key)
+        return False
+
+    def purge(self, ts):
+        for net in [n for n, exp in self.table.items() if exp is not None and exp <= ts]:
+            self.remove(net)
+
+
+class ClientDetector:
+    def __init__(self, cfg, max_clients=DEFAULT_MAX_CLIENTS):
+        self.cfg = cfg
+        self.max_clients = max_clients
+        self.clients = OrderedDict()   # network -> _Client, LRU order
+        self.blocked = NetTable()      # live IP blocks from state: expiry ts or None
+        self.decided = NetTable()      # decided here: leave alone until then
+        self.exempt = ()               # extra ip_network objects never counted
+        self.evictions = 0
+        self.records = 0
+        self.decide_after = None       # backfill: seed memory, decide nothing
+        self._last_sweep = 0.0
+        self._never = tuple(cfg.ip_never_block)
+
+    # ------------------------------------------------------------ state
+
+    def reconfigure(self, cfg):
+        self.cfg = cfg
+        self._never = tuple(cfg.ip_never_block)
+
+    def set_exempt(self, networks):
+        """Networks never counted on top of ip.never_block (the rate whitelist)."""
+        nets = []
+        for n in networks or ():
+            try:
+                nets.append(ipaddress.ip_network(n, strict=False))
+            except ValueError:
+                continue
+        self.exempt = tuple(nets)
+
+    def set_blocked(self, entries):
+        """Replace the known IP blocks: {cidr: expiry_ts or None}."""
+        self.blocked = NetTable()
+        for cidr, exp in entries.items():
+            try:
+                self.blocked.set(ipaddress.ip_network(cidr, strict=False), exp)
+            except ValueError:
+                continue
+
+    def mark_blocked(self, network, until):
+        """Remember a decision so the client is not decided again before `until`
+        (whatever came of it: blocked, refused by a guard, or observed). Kept
+        apart from `blocked`, so a state sync does not forget it, and a client
+        a guard refuses is not re-decided on every request."""
+        self.decided.set(ipaddress.ip_network(network, strict=False), until)
+
+    def _covered(self, net, ts):
+        return self.decided.covers(net, ts) or self.blocked.covers(net, ts)
+
+    def _skipped(self, net):
+        return any(net.version == n.version and net.subnet_of(n)
+                   for n in self._never + self.exempt)
+
+    # ------------------------------------------------------------ feeding
+
+    def feed(self, rec):
+        """Feed one access Record. Returns a list of ClientBlocks (often empty)."""
+        if rec.client is None or rec.time is None or rec.status in MITIGATED:
+            return []
+        cidr = client_network(rec.client, self.cfg.ip_v6_prefix)
+        if cidr is None:
+            return []
+        self.records += 1
+        ts = rec.time.timestamp()
+        net = ipaddress.ip_network(cidr)
+        if self._skipped(net) or self._covered(net, ts):
+            return []
+        dynamic = not is_static(rec.path, self.cfg.clients_static)
+        error = rec.status >= 400
+        if not (dynamic or error):
+            self._sweep(ts)
+            return []
+        c = self.clients.get(cidr)
+        if c is None:
+            c = self.clients[cidr] = _Client()
+            if len(self.clients) > self.max_clients:
+                self.clients.popitem(last=False)
+                self.evictions += 1
+        else:
+            self.clients.move_to_end(cidr)
+        c.last_seen = ts
+        _note(c.hosts, rec.host)
+        _note(c.paths, rec.path)
+        _note(c.uas, rec.user_agent)
+        events = []
+        if dynamic:
+            events += self._count(cidr, c, c.dynamic, ts, "dynamic",
+                                  self.cfg.clients_dynamic_threshold)
+        if error and not events:
+            events += self._count(cidr, c, c.errors, ts, "errors",
+                                  self.cfg.clients_error_threshold)
+        self._sweep(ts)
+        return events
+
+    def _count(self, cidr, c, hits, ts, rule, threshold):
+        hits.append(ts)
+        horizon = ts - self.cfg.clients_window
+        while hits and (hits[0] <= horizon or len(hits) > MAX_HITS_PER_COUNTER):
+            hits.popleft()
+        if len(hits) < threshold:
+            return []
+        if self.decide_after is not None and ts < self.decide_after:
+            return []
+        decision = ClientBlock(cidr, rule, len(hits), self.cfg.clients_window, hits[0], ts,
+                               list(c.hosts), list(c.paths), list(c.uas))
+        self.mark_blocked(cidr, ts + self.cfg.clients_duration)
+        del self.clients[cidr]
+        return [decision]
+
+    def _sweep(self, ts):
+        """Forget clients idle for longer than the window (at most once a second)."""
+        if ts - self._last_sweep < 1:
+            return
+        self._last_sweep = ts
+        self.decided.purge(ts)
+        horizon = ts - self.cfg.clients_window
+        while self.clients:
+            _, c = next(iter(self.clients.items()))
+            if c.last_seen > horizon:
+                break
+            self.clients.popitem(last=False)

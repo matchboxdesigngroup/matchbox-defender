@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Client detector** (`[clients]`): counts requests per client (IPv6 as
+  its /64) across every site and blocks the client with 444 for `duration`
+  (1h) when it sends `dynamic_threshold` (120) requests for anything but
+  static files, or gets `error_threshold` (30) 4xx/5xx responses, within
+  `window` (60s). 429 and 444 never count; `ip.never_block` and the rate
+  whitelist are skipped. Starts in `mode = observe`; set `enforce` to block.
+  `watch` and `analyze` both run it; `analyze` lists would-be client blocks
+  and takes `--dynamic-threshold` and `--error-threshold`.
+
 - **`matchbox-defender rate`** (`status`, `levels`, `set`, `up`, `down`,
   `off`, `allow`, `deny`, `auto`): ratectl's rate limit levels, built in.
   Same file (`conf.d/nginx-ratelimit.conf`), zone and `$rl_key` key as the

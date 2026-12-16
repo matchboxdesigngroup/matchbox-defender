@@ -46,6 +46,17 @@ DEFAULTS = {
         "v6_prefix": "64",
         "max_new_per_minute": "30",
     },
+    "clients": {
+        # Per-client flood detection across every site (clients.py). Starts in
+        # observe: decisions are logged as "would block" until set to enforce.
+        "mode": "observe",
+        "window": "60s",
+        "dynamic_threshold": "120",
+        "error_threshold": "30",
+        "duration": "1h",
+        "static": "css js mjs map png jpg jpeg gif svg webp avif ico bmp tif tiff "
+                  "woff woff2 ttf otf eot mp4 webm mp3 ogg wav pdf txt xml",
+    },
     "rate": {
         # Circuit breaker for automatic level changes; manual ones never count.
         "max_auto_changes_per_hour": "6",
@@ -62,6 +73,7 @@ DEFAULTS = {
 ALLOWED_RESPONSES = (403, 404, 410, 444)
 BROAD_V6_PREFIX = 48  # ip.v6_prefix may not widen an IPv6 block past this
 COUNT_499_MODES = ("off", "conditional")
+CLIENT_MODES = ("off", "observe", "enforce")
 HOST_FROM_FIXED = ("nginx", "filename")
 
 
@@ -99,6 +111,12 @@ class Config:
     ip_never_block: tuple = ()
     ip_v6_prefix: int = 64
     ip_max_new_per_minute: int = 30
+    clients_mode: str = "observe"
+    clients_window: int = 60
+    clients_dynamic_threshold: int = 120
+    clients_error_threshold: int = 30
+    clients_duration: int = 3600
+    clients_static: frozenset = frozenset()
     rate_max_auto_changes_per_hour: int = 6
     access: tuple = ()
     error: tuple = ()
@@ -140,6 +158,13 @@ class Config:
                 "never_block": " ".join(map(str, self.ip_never_block)),
                 "v6_prefix": self.ip_v6_prefix,
                 "max_new_per_minute": self.ip_max_new_per_minute,
+            },
+            "clients": {
+                "mode": self.clients_mode, "window": d(self.clients_window),
+                "dynamic_threshold": self.clients_dynamic_threshold,
+                "error_threshold": self.clients_error_threshold,
+                "duration": d(self.clients_duration),
+                "static": " ".join(sorted(self.clients_static)),
             },
             "rate": {
                 "max_auto_changes_per_hour": self.rate_max_auto_changes_per_hour,
@@ -253,6 +278,16 @@ def parse_config(text, source="<config>"):
         errors.append("detect.count_499: must be one of %s, got %r"
                       % ("/".join(COUNT_499_MODES), det["count_499"]))
 
+    clients = raw["clients"]
+    clients_mode = clients["mode"].lower()
+    if clients_mode not in CLIENT_MODES:
+        errors.append("clients.mode: must be one of %s, got %r"
+                      % ("/".join(CLIENT_MODES), clients["mode"]))
+    clients_static = frozenset(e.lower().lstrip(".") for e in clients["static"].split())
+    clients_duration = _duration(errors, "clients.duration", clients["duration"])
+    if clients_duration is not None and clients_duration > 30 * 86400:
+        errors.append("clients.duration: must be at most 30d")
+
     response = _int(errors, "block.response", blk["response"], 0)
     if response is not None and response not in ALLOWED_RESPONSES:
         errors.append("block.response: must be one of %s, got %d"
@@ -294,6 +329,14 @@ def parse_config(text, source="<config>"):
         ip_never_block=_networks(errors, "ip.never_block", ipc["never_block"]),
         ip_v6_prefix=v6_prefix,
         ip_max_new_per_minute=_int(errors, "ip.max_new_per_minute", ipc["max_new_per_minute"], 1),
+        clients_mode=clients_mode,
+        clients_window=_duration(errors, "clients.window", clients["window"]),
+        clients_dynamic_threshold=_int(errors, "clients.dynamic_threshold",
+                                       clients["dynamic_threshold"], 2),
+        clients_error_threshold=_int(errors, "clients.error_threshold",
+                                     clients["error_threshold"], 2),
+        clients_duration=clients_duration,
+        clients_static=clients_static,
         rate_max_auto_changes_per_hour=_int(errors, "rate.max_auto_changes_per_hour",
                                             raw["rate"]["max_auto_changes_per_hour"], 1),
         access=tuple(logs["access"].split()),

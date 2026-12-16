@@ -81,6 +81,13 @@ never_block = 127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::
 v6_prefix = 64            ; automatic IPv6 blocks cover the client's whole /64
 max_new_per_minute = 30   ; circuit breaker for automatic IP blocks
 
+[clients]
+mode = observe            ; off | observe | enforce
+window = 60s
+dynamic_threshold = 120   ; page requests (not static files) from one client...
+error_threshold = 30      ; ...or 4xx/5xx responses to it, across all sites
+duration = 1h
+
 [rate]
 max_auto_changes_per_hour = 6   ; circuit breaker for automatic level changes
 
@@ -114,6 +121,12 @@ With `host_from = nginx`, each log is mapped to its site's first
 - A manual `rate set` (or `up`, `down`, `off`) pins the level: automatic
   changes leave it alone until `rate auto`. Automatic level changes stop
   after `rate.max_auto_changes_per_hour` in an hour.
+- The client detector (`[clients]`) starts in `observe`: it logs
+  "would block" `ip_block` events until `mode = enforce`. Its blocks go
+  through the same guards and circuit breaker as `ip add`, never count
+  addresses in `ip.never_block` or the rate whitelist, and ignore 429/444
+  responses. A client a guard refuses is not tried again until
+  `clients.duration` has passed.
 - In each server block the IP blocklist's include comes first and defender's
   path include after it, so blocked clients get 444 before anything else.
 
