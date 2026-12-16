@@ -37,10 +37,14 @@ class TestSharedEvents(unittest.TestCase):
                         mock.patch.object(ipblock, "_dump_for_guards", return_value=""),
                         mock.patch.object(ipblock, "require_setup"),
                         mock.patch.object(apply, "Lock", mock.MagicMock()),
-                        mock.patch.object(ipblock, "apply_entries",
-                                          return_value={"reloaded": True})]
+                        mock.patch.object(ipblock, "apply_entries", side_effect=self.fake_apply)]
         for p in self.patches:
             p.start()
+
+    @staticmethod
+    def fake_apply(cfg, out, entries, action, dry_run, force, defer, now, extra):
+        ipblock.save_state({"entries": entries})   # nginx is not touched
+        return dict(extra, reloaded=True)
 
     def tearDown(self):
         for p in reversed(self.patches):
@@ -70,6 +74,26 @@ class TestSharedEvents(unittest.TestCase):
         self.assertIsNone(fleet.shared_block(rec))
         rec["shared"] = True  # even if something marked it
         self.assertIsNone(fleet.shared_block(rec))
+
+    def test_local_detection_takes_over_a_fleet_entry(self):
+        on = config.parse_config("[fleet]\nshare = true\n")
+        ipblock.block("192.0.2.3", ttl=600, source="fleet", reason="fleet: from web-01", cfg=on)
+        ipblock.block("192.0.2.3", ttl=7200, source="clients", reason="dynamic", cfg=on)
+        rec = self.logged()[-1]
+        self.assertEqual((rec["source"], rec.get("shared")), ("clients", True))
+        self.assertIsNotNone(fleet.shared_block(rec))
+        entry = ipblock.load_state()["entries"]["192.0.2.3/32"]
+        self.assertEqual((entry["source"], entry["reason"]), ("clients", "dynamic"))
+
+    def test_fleet_and_local_breakers_are_separate(self):
+        cfg = config.parse_config("[ip]\nmax_new_per_minute = 2\n")
+        for i in (1, 2):
+            self.assertEqual(ipblock.block("192.0.2.%d" % i, ttl=600, source="fleet",
+                                           cfg=cfg)["status"], "blocked")
+        self.assertEqual(ipblock.block("192.0.2.3", ttl=600, source="fleet", cfg=cfg)["status"],
+                         "circuit_breaker")
+        self.assertEqual(ipblock.block("192.0.2.4", ttl=600, source="clients", cfg=cfg)["status"],
+                         "blocked")
 
     def test_ip_add_share_flag(self):
         from defender import cli
@@ -168,6 +192,17 @@ class TestServerRelay(unittest.TestCase):
         self.assertEqual((reset["fleet_blocks"], reset["fleet_cursor"]),
                          ([], rest["fleet_cursor"]))
 
+    def test_ids_never_reused_after_prune(self):
+        self.sync("web-01", events=[item(1)])
+        got = self.sync("web-02", events=[], fleet={"mode": "enforce", "cursor": 0})
+        self.srv.db.execute("UPDATE fleet_blocks SET expires = ?",
+                            (now() - fleet.KEEP_EXPIRED - 10,))
+        fleet.prune(self.srv.app)
+        self.sync("web-01", events=[item(2, ip="192.0.2.8/32")])
+        again = self.sync("web-02", events=[], fleet={"mode": "enforce",
+                                                      "cursor": got["fleet_cursor"]})
+        self.assertEqual([b["ip"] for b in again["fleet_blocks"]], ["192.0.2.8/32"])
+
     def test_prune(self):
         self.srv.db.execute("INSERT INTO fleet_blocks (ip, created, expires) VALUES (?, ?, ?)",
                             ("192.0.2.1/32", 0, now() - fleet.KEEP_EXPIRED - 10))
@@ -198,7 +233,7 @@ class TestAgentApply(unittest.TestCase):
     def test_applies_as_fleet_with_capped_ttl(self):
         at = utcnow()
         soon = iso(at.replace(microsecond=0) + __import__("datetime").timedelta(minutes=20))
-        res = self.run_apply([{"ip": "192.0.2.7/32", "expires": soon, "origin": "web-01",
+        res, _ = self.run_apply([{"ip": "192.0.2.7/32", "expires": soon, "origin": "web-01",
                                "reason": "dynamic\nflood"},
                               {"ip": "198.51.100.1", "expires": None, "origin": "web-01"}], at=at)
         self.assertEqual([r["status"] for r in res], ["blocked", "blocked"])
@@ -216,10 +251,35 @@ class TestAgentApply(unittest.TestCase):
 
     def test_refuses_broad_and_expired(self):
         past = iso(utcnow().replace(year=2020))
-        res = self.run_apply([{"ip": "192.0.2.0/16"}, {"ip": "2001:db8::/40"}, {"ip": "x"},
+        res, _ = self.run_apply([{"ip": "192.0.2.0/16"}, {"ip": "2001:db8::/40"}, {"ip": "x"},
                               {"ip": "192.0.2.9", "expires": past}, "junk"])
         self.assertEqual([r["status"] for r in res], ["refused", "refused", "refused", "expired"])
         self.assertEqual((self.calls, self.reloads), ([], []))
+
+    def test_stops_at_breaker_and_retries(self):
+        def breaker_on_second(cidr, **kw):
+            self.calls.append(cidr)
+            return {"status": "circuit_breaker" if len(self.calls) == 2 else "blocked"}
+        self.block = breaker_on_second
+        items = [{"id": 4, "ip": "192.0.2.1"}, {"id": 7, "ip": "192.0.2.2"},
+                 {"id": 9, "ip": "192.0.2.3"}]
+        res, stopped = self.run_apply(items)
+        self.assertEqual(([r["status"] for r in res], stopped["id"], self.reloads),
+                         (["blocked", "circuit_breaker"], 7, [1]))
+
+        class FakeAgent:
+            state = {"fleet_cursor": 3}
+            sync_soon = False
+
+            def save_state(self):
+                pass
+        a = FakeAgent()
+        with mock.patch.object(agentfleet, "_cfg",
+                               return_value=config.parse_config("[fleet]\nmode = enforce\n")), \
+                mock.patch.object(agentfleet, "apply_blocks", return_value=([], items[1])):
+            agentfleet.response_handler(a, {"fleet_blocks": items, "fleet_cursor": 9,
+                                            "fleet_more": True})
+        self.assertEqual((a.state["fleet_cursor"], a.sync_soon), (6, False))
 
     def test_hooks(self):
         class FakeAgent:
@@ -238,6 +298,7 @@ class TestAgentApply(unittest.TestCase):
             self.assertEqual(a.state, {})
         with mock.patch.object(agentfleet, "_cfg", return_value=on), \
                 mock.patch.object(agentfleet, "apply_blocks") as applied:
+            applied.return_value = ([], None)
             agentfleet.payload_hook(a, payload)
             self.assertEqual(payload["fleet"], {"mode": "enforce", "cursor": 0})
             agentfleet.response_handler(a, {"fleet_blocks": [{"ip": "192.0.2.1"}],

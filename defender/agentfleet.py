@@ -60,15 +60,20 @@ def _clean(text):
     return "".join(ch if ch.isprintable() else " " for ch in text)[:REASON_MAX]
 
 
+# Statuses that mean "try this one again later": everything after it waits too.
+RETRY = ("circuit_breaker", "failed")
+
+
 def apply_blocks(items, cfg, out=None, now=None, block=None, reload_pending=None):
-    """Apply a list of shared blocks. -> list of {"ip", "status"} results."""
+    """Apply a list of shared blocks, in order, stopping at the first one that
+    hit the circuit breaker or failed. -> (results, that item or None)."""
     from defender import ipblock
     from defender.common import Out
     block = block or ipblock.block
     reload_pending = reload_pending or ipblock.reload_pending
     out, now = out or Out(quiet=True), now or utcnow()
     observe = cfg.fleet_mode == "observe"
-    results, dump, staged = [], None, False
+    results, dump, staged, stopped = [], None, False, None
     for item in items[:MAX_PER_SYNC]:
         if not isinstance(item, dict):
             continue
@@ -90,12 +95,15 @@ def apply_blocks(items, cfg, out=None, now=None, block=None, reload_pending=None
                   observe=observe, defer=True, now=now, dump=dump)
         staged = staged or r.get("status") == "blocked"
         results.append({"ip": cidr, "status": r.get("status")})
+        if r.get("status") in RETRY:
+            stopped = item
+            break
     if staged:
         try:
             reload_pending(cfg, out, source="fleet")
         except ToolError:
             pass  # apply_failed is in events.log; the blocks go live on the next reload
-    return results
+    return results, stopped
 
 
 # ------------------------------------------------------------ agent hooks
@@ -117,11 +125,18 @@ def response_handler(agent, response):
     cfg = _cfg()
     if cfg is None or cfg.fleet_mode == "off":
         return
-    if items:
-        apply_blocks(items, cfg)
-    # The dashboard's cursor wins, even a lower one (its database was rebuilt).
+    stopped = apply_blocks(items, cfg)[1] if items else None
+    if stopped is not None:
+        # Ask again from the block that could not be applied yet (the breaker
+        # resets within a minute); without its id, from where we were.
+        sid = stopped.get("id")
+        if isinstance(sid, int) and not isinstance(sid, bool) and sid > 0:
+            cursor = sid - 1
+        else:
+            cursor = int(agent.state.get("fleet_cursor") or 0)
+    # Otherwise the dashboard's cursor wins, even a lower one (its database was rebuilt).
     if cursor >= 0 and cursor != int(agent.state.get("fleet_cursor") or 0):
         agent.state["fleet_cursor"] = cursor
         agent.save_state()
-    if response.get("fleet_more"):
+    if response.get("fleet_more") and stopped is None:
         agent.sync_soon = True

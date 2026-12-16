@@ -450,8 +450,11 @@ def change(cfg, out, mutate, action, source, reason="", dry_run=False, force=Fal
         for cidr in sort_networks(set(entries) - set(before)) + list(result.get("updated") or []):
             meta = entries[cidr]
             extra = {"shared": True} if cidr in shared else {}
+            # A shared block is reported under the caller's source, so it is
+            # never mistaken for a fleet block that must not be relayed.
             events.emit("ip_block", ip=cidr, duration=(durations or {}).get(cidr),
-                        source=meta.get("source") or source, reason=meta.get("reason") or reason,
+                        source=source if extra else (meta.get("source") or source),
+                        reason=meta.get("reason") or reason,
                         repeat=meta.get("repeat") or 0, **extra)
         for cidr in sort_networks(set(before) - set(entries)):
             events.emit("ip_expire" if cidr in expired else "ip_unblock", ip=cidr,
@@ -513,7 +516,11 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
                     observe=observe)
         return {"status": "refused", "network": cidr, "reasons": reasons}
     if source not in HUMAN_SOURCES:
+        # Fleet blocks have their own budget, so a burst shared by other
+        # servers never holds back this server's own detectors (or the reverse).
+        fleet = source in FLEET_SOURCES
         recent = [c for c, m in entries.items() if m.get("source") not in HUMAN_SOURCES
+                  and (m.get("source") in FLEET_SOURCES) == fleet
                   and parse_iso(m.get("added")) is not None
                   and (now - parse_iso(m["added"])).total_seconds() < BREAKER_WINDOW]
         if len(recent) >= cfg.ip_max_new_per_minute:
@@ -537,9 +544,11 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
             expires_at = existing["expires"]  # nor a longer one
         else:
             expires_at = expires
+        # This server's own detection takes over an entry another server shared.
+        mine = existing.get("source") in FLEET_SOURCES and source not in FLEET_SOURCES
         current[cidr] = {"added": existing.get("added") or iso(now), "expires": expires_at,
-                         "reason": existing.get("reason") or clean_comment(reason),
-                         "source": existing.get("source") or clean_comment(source)}
+                         "reason": (not mine and existing.get("reason")) or clean_comment(reason),
+                         "source": (not mine and existing.get("source")) or clean_comment(source)}
         if repeat or existing.get("repeat"):
             current[cidr]["repeat"] = max(repeat, int(existing.get("repeat") or 0))
         return current, {"updated": [cidr] if existing else [], "expired": expired}

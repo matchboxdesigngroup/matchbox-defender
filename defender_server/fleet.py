@@ -106,7 +106,9 @@ def _iso(epoch):
 def blocks_for(db, agent, cursor, at=None):
     """-> (items, new cursor, more) for an agent that asks from `cursor`."""
     at = at or now()
-    top = db.scalar("SELECT COALESCE(MAX(id), 0) FROM fleet_blocks") or 0
+    # The highest id ever given out (AUTOINCREMENT never reuses one, even after
+    # prune), so a cursor above it means the database was rebuilt.
+    top = db.scalar("SELECT seq FROM sqlite_sequence WHERE name = 'fleet_blocks'") or 0
     if cursor > top:
         cursor = top  # the dashboard's database is newer than the agent's cursor
     rows = db.all("SELECT * FROM fleet_blocks WHERE id > ? AND id <= ? "

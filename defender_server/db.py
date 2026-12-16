@@ -142,7 +142,7 @@ MIGRATIONS = [
     # 6: IP blocks one server shared, relayed to the others.
     """
     CREATE TABLE fleet_blocks (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         ip TEXT NOT NULL,
         origin_agent INTEGER REFERENCES agents(id) ON DELETE SET NULL,
         origin_name TEXT,
