@@ -471,13 +471,14 @@ def _dump_for_guards():
 # ---------------------------------------------------------------- Python API
 
 def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=False,
-          defer=False, now=None):
+          defer=False, now=None, dump=None):
     """Block one client address for a detector. Never raises on refusal.
 
     IPv6 addresses are widened to ip.v6_prefix. An address already inside a
     live block is left alone. Guards, the circuit breaker and observe mode all
-    apply. -> {"status": blocked|covered|refused|observe|circuit_breaker|failed,
-               "network": cidr, ...}
+    apply. `dump` is `nginx -T` output for the guards, so a caller blocking
+    several clients at once runs it once. -> {"status": blocked|covered|refused|
+    observe|circuit_breaker|failed, "network": cidr, ...}
     """
     from defender.config import load_config
     cfg, out, now = cfg or load_config(), out or Out(quiet=True), now or utcnow()
@@ -493,7 +494,7 @@ def block(ip, ttl=None, reason="", source="auto", cfg=None, out=None, observe=Fa
     covered = covering_entry(entries, cidr, now)
     if covered is not None and covered != cidr:
         return {"status": "covered", "network": cidr, "covered_by": covered}
-    reasons = safety_findings(cidr, cfg, _dump_for_guards())
+    reasons = safety_findings(cidr, cfg, dump if dump is not None else _dump_for_guards())
     if reasons:
         events.emit("suppressed", ip=cidr, source=source, reason="; ".join(reasons),
                     observe=observe)
@@ -779,6 +780,17 @@ def cmd_status(args, out):
     if s["drift"]:
         out.say("WARNING:      %s" % s["drift"])
     return EXIT_OK
+
+
+def reload_pending(cfg, out, source="auto"):
+    """Make changes staged with defer=True live: one reload for a batch of
+    detector blocks. Expired entries are dropped on the way."""
+    now = utcnow()
+
+    def mutate(current):
+        current, gone = drop_expired(current, now)
+        return current, {"expired": gone}
+    return change(cfg, out, mutate, "apply", source, now=now)
 
 
 def sync_files(cfg, out, dry_run=False, force=False):

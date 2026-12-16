@@ -166,6 +166,8 @@ class Watcher:
         self.files = {}
         self.site_map = None
         self.pending = []           # BlockDecisions waiting for the next apply
+        self.client_pending = []    # ClientBlocks waiting for the next batch
+        self.last_client_apply = 0.0
         self.last_apply = 0.0
         self.backoff = 0.0
         self.retry_at = 0.0
@@ -265,7 +267,7 @@ class Watcher:
     def handle(self, evts):
         for e in evts:
             if isinstance(e, ClientBlock):
-                self.block_client(e)
+                self.client_pending.append(e)
                 continue
             if isinstance(e, BlockDecision):
                 self.pending.append(e)
@@ -292,24 +294,41 @@ class Watcher:
                 self.breaker_open = False
                 log("info", "circuit breaker cleared")
 
-    def block_client(self, d):
-        """Hand a ClientBlock to the IP blocklist, which applies its own guards,
-        circuit breaker and observe mode and writes the ip_block event."""
-        from defender import ipblock
+    def flush_clients(self, now):
+        """Hand queued ClientBlocks to the IP blocklist in one batch: one
+        `nginx -T` for the guards, each block staged, then a single reload. The
+        blocklist applies its own guards, circuit breaker and observe mode and
+        writes the ip_block events."""
+        if not self.client_pending:
+            return
         observe = self.observe or self.cfg.clients_mode == "observe"
-        reason = "clients %s: %s on %s" % (d.rule, d.reason(), ",".join(d.hosts) or "?")
-        result = ipblock.block(d.client, ttl=self.cfg.clients_duration, reason=reason,
-                               source="auto", cfg=self.cfg, out=Out(quiet=True),
-                               observe=observe)
-        status = result.get("status")
-        if status == "failed":
-            # Try again after a window rather than wait out the whole duration.
-            self.cdet.mark_blocked(d.client, d.triggered_at + self.cfg.clients_window)
-        log("info" if status in ("blocked", "observe", "covered") else "warn",
-            "would block client" if observe else "client %s" % status,
-            client=d.client, rule=d.rule, count=d.count, hosts=",".join(d.hosts) or None,
-            reason="; ".join(result.get("reasons") or []) or result.get("error"))
-        if status == "blocked":
+        if not observe and now - self.last_client_apply < self.cfg.reload_interval:
+            return
+        from defender import ipblock
+        batch, self.client_pending = self.client_pending, []
+        self.last_client_apply = now
+        dump = ipblock._dump_for_guards()
+        staged = False
+        for d in batch:
+            reason = "clients %s: %s on %s" % (d.rule, d.reason(), ",".join(d.hosts) or "?")
+            result = ipblock.block(d.client, ttl=self.cfg.clients_duration, reason=reason,
+                                   source="auto", cfg=self.cfg, out=Out(quiet=True),
+                                   observe=observe, defer=not observe, dump=dump)
+            status = result.get("status")
+            if status in ("failed", "circuit_breaker"):
+                # Look at the client again after a window, not the whole duration.
+                self.cdet.mark_blocked(d.client, d.triggered_at + self.cfg.clients_window)
+            staged = staged or status == "blocked"
+            log("info" if status in ("blocked", "observe", "covered") else "warn",
+                "would block client" if observe else "client %s" % status,
+                client=d.client, rule=d.rule, count=d.count, hosts=",".join(d.hosts) or None,
+                reason="; ".join(result.get("reasons") or []) or result.get("error"))
+        if staged:
+            try:
+                ipblock.reload_pending(self.cfg, Out(quiet=True))
+            except ToolError as exc:
+                log("error", "IP blocks staged but nginx reload failed; `matchbox-defender "
+                    "apply` will retry", reason=exc.message)
             self.sync_client_state()
 
     def lookup_successes(self, decisions):
@@ -464,6 +483,7 @@ class Watcher:
                     if rec is not None:
                         self.feed(rec)
             self.flush_pending(now)
+            self.flush_clients(now)
             if now - last_glob >= 2:
                 last_glob = now
                 if self.follow_new_files():

@@ -215,35 +215,68 @@ class TestWatchIntegration(unittest.TestCase):
         w.cdet = ClientDetector(w.cfg)
         w.breaker_open = False
         w.pending = []
+        w.client_pending = []
+        w.last_client_apply = 0.0
         return w
 
-    def _decision(self):
-        return ClientBlock("203.0.113.7/32", "dynamic", 120, 60, 0.0, 100.0, [HOST], ["/"], [])
+    def _decision(self, client="203.0.113.7/32"):
+        return ClientBlock(client, "dynamic", 120, 60, 0.0, 100.0, [HOST], ["/"], [])
 
-    def test_enforce_blocks_through_ipblock(self):
-        w = self._watcher()
-        with mock.patch("defender.ipblock.block", return_value={"status": "blocked"}) as blk, \
+    def _flush(self, w, statuses, now=1000.0):
+        results = iter(statuses)
+        with mock.patch("defender.ipblock.block",
+                        side_effect=lambda *a, **k: {"status": next(results)}) as blk, \
+                mock.patch("defender.ipblock._dump_for_guards", return_value="DUMP") as dump, \
+                mock.patch("defender.ipblock.reload_pending") as reload_, \
                 mock.patch.object(w, "sync_client_state") as sync:
-            w.handle([self._decision()])
-        args, kw = blk.call_args
+            w.flush_clients(now)
+        return blk, dump, reload_, sync
+
+    def test_enforce_batches_into_one_reload(self):
+        w = self._watcher()
+        w.handle([self._decision(), self._decision("198.51.100.1/32")])
+        blk, dump, reload_, sync = self._flush(w, ["blocked", "blocked"])
+        self.assertEqual(blk.call_count, 2)
+        dump.assert_called_once()
+        args, kw = blk.call_args_list[0]
         self.assertEqual(args, ("203.0.113.7/32",))
-        self.assertEqual((kw["ttl"], kw["source"], kw["observe"]), (3600, "auto", False))
+        self.assertEqual((kw["ttl"], kw["source"], kw["observe"], kw["defer"], kw["dump"]),
+                         (3600, "auto", False, True, "DUMP"))
         self.assertIn("120 dynamic requests in 60s", kw["reason"])
+        reload_.assert_called_once()
         sync.assert_called_once()
+        self.assertEqual(w.client_pending, [])
+
+    def test_enforce_waits_for_reload_interval(self):
+        w = self._watcher()
+        w.last_client_apply = 995.0
+        w.handle([self._decision()])
+        blk, _, _, _ = self._flush(w, ["blocked"])
+        blk.assert_not_called()
+        self.assertEqual(len(w.client_pending), 1)
+
+    def test_nothing_staged_means_no_reload(self):
+        w = self._watcher()
+        w.handle([self._decision()])
+        _, _, reload_, _ = self._flush(w, ["refused"])
+        reload_.assert_not_called()
 
     def test_observe_mode_and_flag(self):
         for observe, mode in ((False, "observe"), (True, "enforce")):
             w = self._watcher(observe=observe, mode=mode)
-            with mock.patch("defender.ipblock.block", return_value={"status": "observe"}) as blk:
-                w.handle([self._decision()])
-            self.assertTrue(blk.call_args[1]["observe"])
-
-    def test_failed_apply_retries_after_a_window(self):
-        w = self._watcher()
-        with mock.patch("defender.ipblock.block", return_value={"status": "failed", "error": "x"}):
             w.handle([self._decision()])
-        net = next(iter(w.cdet.decided))
-        self.assertEqual(w.cdet.decided[net], 160.0)
+            blk, _, reload_, _ = self._flush(w, ["observe"])
+            self.assertTrue(blk.call_args[1]["observe"])
+            self.assertFalse(blk.call_args[1]["defer"])
+            reload_.assert_not_called()
+
+    def test_failed_or_breaker_retries_after_a_window(self):
+        for status in ("failed", "circuit_breaker"):
+            w = self._watcher()
+            w.handle([self._decision()])
+            self._flush(w, [status])
+            net = next(iter(w.cdet.decided))
+            self.assertEqual(w.cdet.decided[net], 160.0, status)
 
     def test_off_mode_feeds_nothing(self):
         w = self._watcher(mode="off")
@@ -251,6 +284,30 @@ class TestWatchIntegration(unittest.TestCase):
         w.cdet = mock.Mock()
         w.feed(rec(0))
         w.cdet.feed.assert_not_called()
+
+
+class TestReviewFixes(unittest.TestCase):
+    def test_versioned_assets_are_static(self):
+        exts = parse_config("").clients_static
+        self.assertTrue(is_static("/wp-includes/js/jquery.min.js?ver=3.7.1", exts))
+        self.assertFalse(is_static("/page/?file=x.css", exts))
+
+    def test_expired_decisions_are_purged(self):
+        det = ClientDetector(cfg(clients_duration=60))
+        for n in range(50):
+            det.mark_blocked("198.18.0.%d" % n, T0.timestamp() + 10)
+        self.assertEqual(len(det.decided), 50)
+        run(det, [rec(20)])
+        self.assertEqual(len(det.decided), 0)
+
+    def test_wide_block_covers_by_supernet_lookup(self):
+        det = ClientDetector(cfg())
+        det.set_blocked({"203.0.0.0/16": None, "2001:db8::/48": T0.timestamp() + 30})
+        self.assertEqual(run(det, [rec(i * 0.1) for i in range(300)]), [])
+        v6 = [rec(i * 0.1, client="2001:db8:0:5::%x" % (i + 1)) for i in range(150)]
+        self.assertEqual(run(det, v6), [])
+        later = [rec(40 + i * 0.1, client="2001:db8:0:5::%x" % (i + 1)) for i in range(150)]
+        self.assertEqual(len(run(det, later)), 1)  # the /48 expired at +30s
 
 
 class TestAnalyze(unittest.TestCase):

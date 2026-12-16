@@ -79,32 +79,59 @@ def client_network(client, v6_prefix):
 
 
 def is_static(path, extensions):
-    """True for a request for a static file, judged by the path's extension."""
-    last = (path or "").rsplit("/", 1)[-1]
+    """True for a request for a static file, judged by the path's extension
+    (any query string ignored: /style.css?ver=6.4 is static)."""
+    last = (path or "").split("?", 1)[0].rsplit("/", 1)[-1]
     dot = last.rfind(".")
     return dot > 0 and last[dot + 1:].lower() in extensions
 
 
-def _in(table, net, ts):
-    """Whether a live entry of {ip_network: expiry or None} contains `net`.
-    Expired entries met on the way are dropped."""
-    if net in table:  # the common case: this very address or /64
-        exp = table[net]
-        if exp is None or exp > ts:
-            return True
-        del table[net]
-    dead, hit = [], False
-    for other, exp in table.items():
-        if other.prefixlen >= net.prefixlen or other.version != net.version:
-            continue
-        if exp is not None and exp <= ts:
-            dead.append(other)
-        elif net.subnet_of(other):
-            hit = True
-            break
-    for other in dead:
-        del table[other]
-    return hit
+class NetTable:
+    """{ip_network: expiry ts or None} with containment lookups that cost one
+    dict probe per distinct prefix length present, not a scan of every entry."""
+
+    def __init__(self):
+        self.table = {}
+        self.prefixes = {}   # (version, prefixlen) -> entries with it
+
+    def __len__(self):
+        return len(self.table)
+
+    def __iter__(self):
+        return iter(self.table)
+
+    def __getitem__(self, net):
+        return self.table[net]
+
+    def set(self, net, exp):
+        if net not in self.table:
+            k = (net.version, net.prefixlen)
+            self.prefixes[k] = self.prefixes.get(k, 0) + 1
+        self.table[net] = exp
+
+    def remove(self, net):
+        if self.table.pop(net, False) is not False:
+            k = (net.version, net.prefixlen)
+            self.prefixes[k] -= 1
+            if not self.prefixes[k]:
+                del self.prefixes[k]
+
+    def covers(self, net, ts):
+        """Whether a live entry contains `net`; an expired one met is dropped."""
+        for version, plen in list(self.prefixes):
+            if version != net.version or plen > net.prefixlen:
+                continue
+            key = net if plen == net.prefixlen else net.supernet(new_prefix=plen)
+            if key in self.table:
+                exp = self.table[key]
+                if exp is None or exp > ts:
+                    return True
+                self.remove(key)
+        return False
+
+    def purge(self, ts):
+        for net in [n for n, exp in self.table.items() if exp is not None and exp <= ts]:
+            self.remove(net)
 
 
 class ClientDetector:
@@ -112,8 +139,8 @@ class ClientDetector:
         self.cfg = cfg
         self.max_clients = max_clients
         self.clients = OrderedDict()   # network -> _Client, LRU order
-        self.blocked = {}              # ip_network -> expiry ts (None = permanent), from state
-        self.decided = {}              # ip_network -> ts: decided here, leave alone until then
+        self.blocked = NetTable()      # live IP blocks from state: expiry ts or None
+        self.decided = NetTable()      # decided here: leave alone until then
         self.exempt = ()               # extra ip_network objects never counted
         self.evictions = 0
         self.records = 0
@@ -139,10 +166,10 @@ class ClientDetector:
 
     def set_blocked(self, entries):
         """Replace the known IP blocks: {cidr: expiry_ts or None}."""
-        self.blocked = {}
+        self.blocked = NetTable()
         for cidr, exp in entries.items():
             try:
-                self.blocked[ipaddress.ip_network(cidr, strict=False)] = exp
+                self.blocked.set(ipaddress.ip_network(cidr, strict=False), exp)
             except ValueError:
                 continue
 
@@ -151,10 +178,10 @@ class ClientDetector:
         (whatever came of it: blocked, refused by a guard, or observed). Kept
         apart from `blocked`, so a state sync does not forget it, and a client
         a guard refuses is not re-decided on every request."""
-        self.decided[ipaddress.ip_network(network, strict=False)] = until
+        self.decided.set(ipaddress.ip_network(network, strict=False), until)
 
     def _covered(self, net, ts):
-        return _in(self.decided, net, ts) or _in(self.blocked, net, ts)
+        return self.decided.covers(net, ts) or self.blocked.covers(net, ts)
 
     def _skipped(self, net):
         return any(net.version == n.version and net.subnet_of(n)
@@ -221,6 +248,7 @@ class ClientDetector:
         if ts - self._last_sweep < 1:
             return
         self._last_sweep = ts
+        self.decided.purge(ts)
         horizon = ts - self.cfg.clients_window
         while self.clients:
             _, c = next(iter(self.clients.items()))
