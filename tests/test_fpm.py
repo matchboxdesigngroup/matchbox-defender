@@ -73,31 +73,42 @@ class TestReplay(unittest.TestCase):
         ctl = LoadController(c)
         ctl.names = ({"shop.example", "blog.example"}, {})
 
-        def lines(t):   # FPM warns about every 30s while saturated, 09:00:00 to 09:10:00
-            return [MAX % (clock(t), "shop_example")] if t < 600 and t % 30 == 0 else []
-        steps = self.replay(ctl, 600 + 2 * c.load_calm + 300, lines)
+        def lines(t):   # FPM warns once per episode: saturated at 09:00:00 and 09:02:00
+            return [MAX % (clock(t), "shop_example")] if t in (0, 120) else []
+        steps = self.replay(ctl, 300 + 2 * c.load_calm + 300, lines)
         self.assertEqual([(a, h) for _, a, h in steps],
                          [("cap", "shop.example"), ("level_up", "shop.example"),
                           ("level_down", "shop.example"), ("uncap", "shop.example")])
         cap_t, up_t, down_t, uncap_t = [t for t, _, _ in steps]
         self.assertEqual(cap_t, c.load_sustain + 1)
         self.assertEqual(up_t - cap_t, c.load_sustain)
-        last = 570 + 60 + 15        # last warning + FPM_HOLD + RATE_WINDOW
+        last = 120 + ctl.fpm_hold()      # last warning + the hold
         self.assertGreaterEqual(down_t, last + c.load_calm)
         self.assertLessEqual(down_t, last + c.load_calm + 2)
         self.assertEqual(uncap_t - down_t, c.load_calm)
 
-    def test_shared_pool_counts_for_every_site(self):
+    def test_shared_pool_counts_for_the_busiest_site_only(self):
+        from defender.accesslog import Record
         ctl = LoadController(cfg())
-        ctl.names = ({"a.example", "b.example"}, {})
+        ctl.names = ({"a.example", "b.example", "c.example"}, {})
+        for i in range(50):
+            ctl.feed(Record(T0 + datetime.timedelta(seconds=i * 0.1), "192.0.2.1", "b.example",
+                            "GET", "/", "/", 200, "ua"))
+        ctl.feed(Record(T0, "192.0.2.1", "a.example", "GET", "/", "/", 200, "ua"))
+        ctl.feed_fpm(fpmlog.parse(MAX % ("09:00:05", "www"), UTC))
+        now = T0.timestamp() + 6
+        self.assertEqual([ctl.signals(h, now) for h in ("a.example", "b.example", "c.example")],
+                         [0, 20, 0])
+
+    def test_no_site_names_no_signal(self):
+        ctl = LoadController(cfg())
         ctl.feed_fpm(fpmlog.parse(MAX % ("09:00:00", "www"), UTC))
-        now = T0.timestamp() + 1
-        self.assertEqual((ctl.signals("a.example", now), ctl.signals("b.example", now)), (20, 20))
+        self.assertEqual(dict(ctl.sites), {})
 
     def test_busy_alone_does_not_escalate(self):
         ctl = LoadController(cfg())
         ctl.names = ({"shop.example"}, {})
-        steps = self.replay(ctl, 1200, lambda t: [BUSY % (clock(t), "shop")] if t % 10 == 0 else [])
+        steps = self.replay(ctl, 1200, lambda t: [BUSY % (clock(t), "shop")] * 3)   # 3 a second
         self.assertEqual(steps, [])
 
 

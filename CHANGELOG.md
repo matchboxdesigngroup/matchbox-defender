@@ -4,9 +4,9 @@
 
 - **PHP-FPM saturation signal** (`logs.fpm`, default
   `/var/log/php*-fpm.log`): `watch` follows FPM's log and feeds "reached
-  pm.max_children" (holds the site at the trigger for a minute) and "seems
-  busy" (a few signals) to the load controller, mapping a pool to its site
-  by name and otherwise to every site.
+  pm.max_children" (holds the site at the trigger for two sustain periods)
+  and "seems busy" (at most half a trigger) to the load controller, mapping
+  a pool to its site by name, or a shared pool to its busiest site.
 
 - **Error-log client signals**: `watch` follows `logs.error` and blocks a
   client refused by a `deny` rule `clients.deny_threshold` (20) times in
