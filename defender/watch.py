@@ -20,6 +20,7 @@ from defender.common import EXIT_OK, Out, ToolError, display, env_path, iso, par
 from defender.config import build_site_map, load_config
 from defender.clients import ClientBlock, ClientDetector
 from defender.detector import BlockDecision, Detector, StateChanged, Suppressed
+from defender import fpmlog
 from defender.errorlog import HEAD_RE, ErrorLogParser
 from defender.loadctl import LoadController
 from defender.pressure import SiteDetector, SitePressure
@@ -173,6 +174,7 @@ class Watcher:
         self.lctl = LoadController(self.cfg)
         self.eparser = ErrorLogParser()
         self.err_files = {}
+        self.fpm_files = {}
         self.load_capped = set()    # sites the controller capped (it uncaps only those)
         self.load_base = None       # rate level before the controller raised it
         self.load_level = None      # the level it raised to
@@ -303,6 +305,12 @@ class Watcher:
             if not os.path.exists(path):
                 self.err_files.pop(path).close()
         self.lctl.count_504 = not self.err_files
+        want = set(self.cfg.fpm_logs()) if self.cfg.load_mode != "off" else set()
+        for path in sorted(want - set(self.fpm_files)):
+            self.fpm_files[path] = Followed(path, from_start=False)
+        for path in sorted(set(self.fpm_files) - want):
+            if self.cfg.load_mode == "off" or not os.path.exists(path):
+                self.fpm_files.pop(path).close()
 
     # -------------------------------------------------------------- load control
 
@@ -672,9 +680,9 @@ class Watcher:
                 # Stages reached in observe mode were never applied: start over.
                 self.lctl.reset()
         if not self.wants_error_logs():
-            for f in self.err_files.values():
+            for f in list(self.err_files.values()) + list(self.fpm_files.values()):
                 f.close()
-            self.err_files = {}
+            self.err_files, self.fpm_files = {}, {}
         self.refresh_sites()
         self.follow_error_logs()
         self.refresh_load_names()
@@ -722,6 +730,9 @@ class Watcher:
             for f in list(self.err_files.values()):
                 for line in f.poll():
                     self.feed_error_line(line)
+            for f in list(self.fpm_files.values()):
+                for line in f.poll():
+                    self.lctl.feed_fpm(fpmlog.parse(line))
             self.flush_pending(now)
             self.flush_clients(now)
             if now - self.last_tick >= 1:
@@ -745,7 +756,8 @@ class Watcher:
                 self.hup = False
                 self.reload_config()
             time.sleep(POLL_INTERVAL)
-        for f in list(self.files.values()) + list(self.err_files.values()):
+        for f in list(self.files.values()) + list(self.err_files.values()) + \
+                list(self.fpm_files.values()):
             f.close()
         log("info", "stopped")
         return EXIT_OK

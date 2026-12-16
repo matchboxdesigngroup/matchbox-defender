@@ -87,6 +87,7 @@ max_auto_changes_per_hour = 6
 [logs]
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log
+fpm = /var/log/php*-fpm.log   ; "reached pm.max_children" feeds the load controller
 format = combined
 host_from = nginx         ; nginx | filename | $variable
 host_regex = ^(?P<host>.+?)[.-]access\.log$

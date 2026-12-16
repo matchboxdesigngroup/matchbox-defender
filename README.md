@@ -122,6 +122,7 @@ max_auto_changes_per_hour = 6   ; circuit breaker for automatic level changes
 [logs]
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log
+fpm = /var/log/php*-fpm.log   ; PHP-FPM's own log, for the load controller
 format = combined         ; or any log_format string; trailing extra fields are allowed
 host_from = nginx         ; nginx | filename | $variable
 host_regex = ^(?P<host>.+?)[.-]access\.log$
@@ -266,7 +267,11 @@ whitelist an office or editor address with `rate allow` if needed.
 
 `watch` also watches each site's health: 499s (clients giving up) and 5xx in
 the access log, upstream timeouts in the error log (`logs.error`), and
-`site_pressure` signals. It measures them as a per-minute rate over the last
+`site_pressure` signals, and PHP-FPM's log (`logs.fpm`): a pool that
+"reached pm.max_children" counts as at the trigger for a minute, which is
+usually minutes before 499s and 504s pile up, and "seems busy" adds a few
+signals. A pool named after its site (`shop`, `shop_example`) counts for
+that site; `www` or any other pool counts for every site. It measures them as a per-minute rate over the last
 15 seconds. When a site stays at or over `load.trigger` for `load.sustain`,
 the controller caps it (`rate cap`, 20r/s). If it is still over after
 another `sustain`, it raises the server's rate level one step, never past

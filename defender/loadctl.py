@@ -3,7 +3,8 @@
 A distributed flood of real pages, or one that stays under every per-path and
 per-client threshold, still saturates PHP. What it cannot hide is the result:
 clients giving up (499), errors (5xx), upstream timeouts in the error log, and
-site_pressure signals from the site detector.
+site_pressure signals from the site detector, and PHP-FPM reaching
+pm.max_children (or "seems busy") in its own log.
 
 Per site, LoadController measures those signals as a per-minute rate over the
 last RATE_WINDOW (15s), so a short spike does not linger in the measure for a
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 DEFAULT_MAX_SITES = 10_000
 UPSTREAM_KINDS = ("upstream_timeout",)
 RATE_WINDOW = 15
+FPM_HOLD = 60          # seconds a pm.max_children warning counts as saturation
 
 
 @dataclass
@@ -145,6 +147,24 @@ class LoadController:
             s = self._site(host)
             # + RATE_WINDOW so back-to-back signals leave no gap between them
             s.pressure_until = max(s.pressure_until, sp.at + self.cfg.load_window + RATE_WINDOW)
+
+    def feed_fpm(self, event):
+        """A PHP-FPM warning, for every site its pool serves. Reaching
+        pm.max_children holds the site at the trigger for FPM_HOLD (FPM logs
+        it again while it lasts); "seems busy" adds a few signals, enough to
+        keep a site from counting as calm but not to escalate alone."""
+        from defender.fpmlog import sites_for_pool
+        if event is None:
+            return
+        known = self.names[0] if self.names is not None else None
+        hosts = sites_for_pool(event.pool, known) if known else [event.pool]
+        ts = event.time.timestamp()
+        for host in hosts:
+            if event.kind == "max_children":
+                s = self._site(host)
+                s.pressure_until = max(s.pressure_until, ts + FPM_HOLD + RATE_WINDOW)
+            else:
+                self._add(host, ts, max(1, self.cfg.load_trigger // 8))
 
     def signals(self, host, now):
         """Bad responses per minute, measured over the last RATE_WINDOW."""
