@@ -127,13 +127,29 @@ max_auto_changes_per_hour = 6   ; circuit breaker for automatic level changes
 access = /var/log/spinupwp/*/access.log
 error = /var/log/spinupwp/*/error.log
 fpm = /var/log/php*-fpm.log   ; PHP-FPM's own log, for the load controller
-format = combined         ; or any log_format string; trailing extra fields are allowed
+format = combined         ; or any log_format string (see below)
 host_from = nginx         ; nginx | filename | $variable
 host_regex = ^(?P<host>.+?)[.-]access\.log$
 ```
 
 With `host_from = nginx`, each log is mapped to its site's first
 `server_name` from `nginx -T`.
+
+`format = combined` also accepts lines with extra fields appended after the
+user agent (such as `"$http_x_forwarded_for"`) and extra `key="value"` or
+`key=value` fields between `$body_bytes_sent` and the referrer (such as
+`calendar_match="0" limit="-"`). For any other layout, set `format` to the
+site's nginx `log_format` string, copied from `nginx -T`, for example:
+
+```ini
+format = $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent upstream="$upstream_addr" "$http_referer" "$http_user_agent"
+```
+
+A custom format must describe the whole line: it needs `$request`, `$status`
+and `$time_local` or `$time_iso8601`, and unknown variables are matched but
+ignored. The setting applies to every log on the server. Run
+`matchbox-defender check`; its `format` line reports how many recent lines
+parse.
 
 ## Safety
 
