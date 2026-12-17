@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Log parsing**: `logs.format = combined` now also accepts extra
+  `key="value"` fields between the byte count and the referrer (for example
+  `calendar_match="0" limit="-"` on some SpinupWP servers). Such sites used to
+  fail the `format` check and were invisible to the detector. The README now
+  explains how to set `logs.format` for a custom nginx `log_format`.
+
 - **New dashboard app**: the dashboard is now a React app built with the
   Astryx design system (Vite, TypeScript; source in `dashboard/`, prebuilt
   into `defender_server/static/app/`, so installs still need no Node). Same

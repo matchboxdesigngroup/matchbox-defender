@@ -340,6 +340,27 @@ class TestAccessLog(unittest.TestCase):
         self.assertTrue(rx.match(line.rsplit(" ", 1)[0]))
         self.assertIsNone(rx.match(line.replace('" 301', '"x 301')))
 
+    def test_combined_with_inserted_key_value_fields(self):
+        # SpinupWP server whose log_format adds fields between bytes and referrer.
+        p = accesslog.AccessLogParser()
+        line = ('198.51.100.23 - - [17/Dec/2026:07:26:33 -0600] "GET /2015/11/registration-now-open-'
+                'for-2016-multiethnic-symposium HTTP/2.0" 301 0 calendar_match="0" limit="-" '
+                '"https://college.example/2015/11/registration-now-open-for-2016-multiethnic-symposium" '
+                '"Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1)" "-"')
+        r = p.parse(line)
+        self.assertIsNotNone(r)
+        self.assertEqual((r.client, r.method, r.status), ("198.51.100.23", "GET", 301))
+        self.assertEqual(r.path, "/2015/11/registration-now-open-for-2016-multiethnic-symposium")
+        self.assertTrue(r.user_agent.endswith("Googlebot/2.1)"))
+        m = accesslog.compile_format("combined").match(line)
+        self.assertTrue(m.group("http_referer").startswith("https://college.example/"))
+        # Bare values, values with spaces, and no trailing fields.
+        self.assertIsNotNone(p.parse('1.2.3.4 - - [17/Dec/2026:07:26:33 -0600] "GET /x HTTP/1.1" 404 5 '
+                                     'a=1 b.c="x y" "-" "ua"'))
+        # A stray non key=value token there is still rejected.
+        self.assertIsNone(p.parse('1.2.3.4 - - [17/Dec/2026:07:26:33 -0600] "GET /x HTTP/1.1" 404 5 '
+                                  'junk "-" "ua"'))
+
     def test_gzip(self):
         d = tempfile.mkdtemp()
         gz = os.path.join(d, "access.log.2.gz")

@@ -19,6 +19,11 @@ KNOWN_VARS = {
     "http_x_forwarded_for",
 }
 
+# `key="value"` (or bare `key=value`) fields that some setups insert into the
+# combined layout, e.g. SpinupWP's `calendar_match="0" limit="-"` between the
+# byte count and the referrer.
+EXTRA_KV = r'(?: [\w.-]+=(?:"[^"]*"|[^\s"]*))*'
+
 VAR_RE = re.compile(r"\$(\w+)|\$\{(\w+)\}")
 MONTHS = {m: i for i, m in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
@@ -53,7 +58,8 @@ def compile_format(fmt):
     lazily and not captured.
     """
     # `combined` also accepts fields appended after it, such as the
-    # `"$http_x_forwarded_for"` that SpinupWP and many distros add.
+    # `"$http_x_forwarded_for"` that SpinupWP and many distros add, and
+    # extra `key="value"` fields between `$body_bytes_sent` and the referrer.
     extended = fmt == "combined"
     if extended:
         fmt = COMBINED
@@ -74,6 +80,8 @@ def compile_format(fmt):
             parts.append("(?P<%s>%s)" % (name, body))
         else:
             parts.append("(?:%s)" % body)
+        if extended and name == "body_bytes_sent":
+            parts.append(EXTRA_KV)
         pos = m.end()
     parts.append(re.escape(fmt[pos:]))
     regex = "".join(parts).replace(r"\ ", " ")
