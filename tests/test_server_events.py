@@ -73,6 +73,23 @@ class TestFilter(unittest.TestCase):
         self.assertEqual(self.count(range="all", mode="observe"), 1)
         self.assertEqual(self.count(range="all", mode="enforce"), 4)
 
+    def test_would_block_covers_every_observed_decision(self):
+        # Client, site cap and rate decisions in observe mode are would-blocks
+        # too; a suppressed decision (refused by a guard) is not.
+        db, t = self.srv.db, self.now - 30
+        add_event(db, self.a2, 10, t, event="ip_block", path=None, observe=True)
+        add_event(db, self.a2, 11, t, event="site_cap", path=None, observe=True)
+        add_event(db, self.a2, 12, t, event="rate_level", host=None, path=None, observe=True)
+        add_event(db, self.a2, 13, t, event="suppressed", path=None, observe=True)
+        add_event(db, self.a2, 14, t, event="ip_block", path=None)
+        self.assertEqual(self.count(range="all", event=events.WOULD_BLOCK), 4)
+        self.assertEqual(self.count(range="all", event="ip_block"), 1)
+        self.assertEqual(self.count(range="all", event="ip_block", mode="observe"), 1)
+        labels = [agents.event_label(r) for r in db.all(
+            "SELECT event, observe FROM events WHERE agent_id = ? ORDER BY seq", (self.a2,))]
+        self.assertEqual(labels, ["block", "expire", "would block client", "would cap site",
+                                  "would change rate", "suppressed", "ip_block"])
+
     def test_search_escapes_like(self):
         self.assertEqual(self.count(range="all", q="positive"), 1)
         self.assertEqual(self.count(range="all", q="50%_"), 1)

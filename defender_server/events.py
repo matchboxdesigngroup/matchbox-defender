@@ -19,6 +19,10 @@ MAX_PAGE = 2000
 EXPORT_LIMIT = 100_000
 RANGES = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 WOULD_BLOCK = "would_block"
+# Decisions a detector logs with observe=true instead of acting on them. All of
+# them count as "would block": path blocks, client (IP) blocks, site caps and
+# rate level changes. `suppressed` is not one: a guard refused it either way.
+WOULD_EVENTS = ("block", "ip_block", "site_cap", "rate_level")
 
 
 def parse_time(text, end=False):
@@ -85,11 +89,12 @@ class EventFilter:
             clauses.append("host = ?")
             args.append(self.host)
         if self.event == WOULD_BLOCK:
-            clauses.append("event = 'block' AND observe = 1")
+            clauses.append("event IN (%s) AND observe = 1" % ", ".join("?" * len(WOULD_EVENTS)))
+            args += WOULD_EVENTS
         elif self.event:
             clauses.append("event = ?")
             args.append(self.event)
-            if self.event == "block" and not self.mode:
+            if self.event in WOULD_EVENTS and not self.mode:
                 clauses.append("observe = 0")
         if self.source:
             clauses.append("source = ?")
