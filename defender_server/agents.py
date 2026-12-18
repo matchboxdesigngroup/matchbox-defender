@@ -273,10 +273,14 @@ def get_agent(app, agent_id):
     return row
 
 
+WOULD_LABELS = {"block": "would block", "ip_block": "would block client",
+                "site_cap": "would cap site", "rate_level": "would change rate"}
+
+
 def event_label(row):
     name = row["event"]
-    if name == "block" and row["observe"]:
-        return "would block"
+    if row["observe"] and name in WOULD_LABELS:
+        return WOULD_LABELS[name]
     return name
 
 

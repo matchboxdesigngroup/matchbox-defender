@@ -23,7 +23,7 @@ from defender_server import analytics, auth, commands, configs, events, fleet
 from defender_server.agents import (MAX_BLOCKS_STORED, TOKEN_TTLS, TOKEN_USES, agent_mode,
                                     agent_state, as_dict, as_list, as_text, get_agent, loads)
 from defender_server.db import audit, now
-from defender_server.events import PAGE_SIZE, MAX_PAGE, RANGES, WOULD_BLOCK, EventFilter
+from defender_server.events import PAGE_SIZE, MAX_PAGE, RANGES, WOULD_BLOCK, WOULD_EVENTS, EventFilter
 from defender_server.web import SESSION_COOKIE, HTTPError, Response
 
 PREFIX = "/api/ui"
@@ -328,7 +328,7 @@ def api_events(app, req):
         "options": {
             "agents": [{"id": i, "name": nm} for i, nm in sorted(names.items(),
                                                                  key=lambda kv: kv[1])],
-            "events": types, "would_block": "block" in types, "sources": sources,
+            "events": types, "would_block": any(e in types for e in WOULD_EVENTS), "sources": sources,
             "ranges": list(RANGES) + ["all", "custom"],
         },
     })

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Dashboard "would block"** now counts every decision a detector logged in
+  observe mode: client blocks (`ip_block`), site caps (`site_cap`) and rate
+  level changes (`rate_level`) as well as path blocks. It used to count path
+  blocks only, so a server whose path detector enforces while the client,
+  signature or load detectors observe showed no would-block events. Events
+  are labelled "would block client", "would cap site" and "would change
+  rate"; filtering on `ip_block`, `site_cap` or `rate_level` alone now shows
+  only the ones that took effect, like `block`. `suppressed` is not counted.
+
 - **Log parsing**: `logs.format = combined` now also accepts extra
   `key="value"` fields between the byte count and the referrer (for example
   `calendar_match="0" limit="-"` on some SpinupWP servers). Such sites used to
